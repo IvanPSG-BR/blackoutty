@@ -1,0 +1,75 @@
+{
+  "version": 2,
+  "skills": {
+    "brainstorming": {
+      "source": "obra/superpowers",
+      "commit": "522986dabe61efd8bee711a6ffe30df679cf6195",
+      "sourceType": "github",
+      "skillPath": "skills/brainstorming/SKILL.md",
+      "computedHash": "4629ff83020929b4b2d17fe119a97f68146dc4b183f1c25294c6ed6282dd5789"
+    },
+    "code-review-and-quality": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/code-review-and-quality/SKILL.md",
+      "computedHash": "e85014d71d13d3433b1e1f4a3ec1baa5d230ef2c35884d427f0d334680b81152"
+    },
+    "debugging-and-error-recovery": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/debugging-and-error-recovery/SKILL.md",
+      "computedHash": "493f4a0759a468ad963a7cd45713d28b23f4f9893ec7765f91f7c612ef5265b5"
+    },
+    "documentation-and-adrs": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/documentation-and-adrs/SKILL.md",
+      "computedHash": "bec0b4b475646c617a4f911c5acaa9109577a3c66da918a6d9b9b141efaa9129"
+    },
+    "git-workflow-and-versioning": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/git-workflow-and-versioning/SKILL.md",
+      "computedHash": "db37586c2304b6f089871dad23640363a4bbc0c3b2bbc78ee07e1684a0f7a2e4"
+    },
+    "ollaya-decisions": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": "skills/ollaya-decisions/SKILL.md",
+      "computedHash": "8256d07802651775310a75b958b0d2a31a573ea268aade54b2067474d04710bf"
+    },
+    "performance-optimization": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/performance-optimization/SKILL.md",
+      "computedHash": "62143a24ba85f1885013ad6792793c32c2542b42430eb90e3c522e83c8dfbb10"
+    },
+    "planning-and-task-breakdown": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/planning-and-task-breakdown/SKILL.md",
+      "computedHash": "a207dbd82fd7dafc867b99f1536b1cc230000abcfcfd47f30b6f2bc6a34fc3d0"
+    },
+    "security-and-hardening": {
+      "source": "ollaya-dev/ollaya",
+      "commit": "1fe5027dd5e01855527b75f73b44c499f6e998dc",
+      "sourceType": "github",
+      "skillPath": ".claude/skills/security-and-hardening/SKILL.md",
+      "computedHash": "9f69001d408d774e7c9d7093b140f74932fc8741906da57dbc6dafaaf1a9b077"
+    },
+    "tui-design": {
+      "source": "hyperb1iss/hyperskills",
+      "commit": "25d598217b881081e327586628269066da2f5cff",
+      "sourceType": "github",
+      "skillPath": "skills/tui-design/SKILL.md",
+      "computedHash": "d90d9dd8e4ef71441e02e1d293a914db589f5ded455640156a77af9f06074a74"
+    }
+  }
+}
