@@ -3,29 +3,28 @@
 ## Estado atual
 
 - Marco atual: Marco 2 — em andamento (branch `feature/marco-2`)
-- Status: Marco 1 concluído e integrado; slices 2.1 e 2.2 concluídos; slice 2.3 em andamento
-- Último slice revisado: 2.2 — CLI de ciclo no modo normal
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; 41 testes unitários e 8 de integração passam e gate limpo.
+- Status: Marco 1 concluído e integrado; slices 2.1 a 2.3 concluídos; slice 2.4 em andamento
+- Último slice revisado: 2.3 — consulta e configuração pela CLI
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; 44 testes unitários e 12 de integração passam e gate limpo.
 
 ## Próximo slice
 
-### Slice 2.3 — Consulta e configuração pela CLI
+### Slice 2.4 — Som curto embutido no binário
 
-**Objetivo:** oferecer consulta e edição de estado/configuração pela CLI com saída legível e JSON, mantendo o token restrito a prompt/stdin e mudanças valendo na próxima sessão.
+**Objetivo:** embutir um aviso sonoro curto no binário, reproduzível em Linux e Windows via APIs do SO, com falha não bloqueante e gancho de fallback BEL para a TUI por trás de abstração testável.
 
 **Critério de aceite:**
-- [ ] `status [--json]` reporta fonte, fase, tempo restante, tarefa, ciclo, suspensão e conexão SP; sem instância informa ausência de execução sem iniciá-la.
-- [ ] `stats [--json]` reporta contagem diária e total, respeitando virada de data.
-- [ ] `config show [--json]` exibe a configuração efetiva com token mascarado.
-- [ ] `config set <chave> <valor>` e `config reset [chave]` validam, gravam atomicamente e recusam valor de `sp_token` em argumento; token vem de stdin/prompt.
-- [ ] Mudanças de configuração feitas com sessão ativa não alteram a sessão atual e valem no próximo `start`.
-- [ ] Saídas humanas são legíveis e `--json` gera JSON válido.
+- [ ] WAV curto validado fica embutido no binário e é usado na reprodução.
+- [ ] Reprodução Linux (ALSA via biblioteca dinâmica) e Windows (winmm) compila e retorna erro em vez de panicar quando indisponível.
+- [ ] `SoundPlayer`/`SystemSound` permitem fake em testes; `play` ignora contagem zero e falha não derruba o fluxo.
+- [ ] Gancho BEL testado: só escreve `\x07` em falha quando habilitado.
 
 **Verificação:**
-- [ ] Testes unitários e de integração para status/stats/config, JSON, token mascarado e efeito na próxima sessão.
+- [ ] Testes unitários de WAV inválido/válido, fake de reprodução e fallback BEL.
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`.
+- [ ] Reprodução real fica marcada como não verificada em hardware/Windows até smoke test manual.
 
-**Dependências:** slices 2.1 e 2.2. **Escopo provável:** JSON mínimo, comandos de consulta/configuração, leitura de token por stdin/prompt e reset de config. **Tamanho estimado:** Médio.
+**Dependências:** slice 2.1 (binário/instância). **Escopo provável:** módulo de som, ativo WAV embutido e abstração de reprodução. **Tamanho estimado:** Médio.
 
 ## Roadmap aprovado
 
@@ -43,7 +42,7 @@ Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
 ### Marco 2 — Instância compartilhada e CLI do modo normal
 - [x] 2.1 Instância única sob demanda + protocolo IPC local: attach/controle, `status` não inicia instância, `shutdown`, saída quando ociosa sem UIs
 - [x] 2.2 CLI de ciclo no modo normal: `start` (tarefa, overrides, `--no-suspend`), `pause`, `resume`, `cancel` e erros de estado/sessão ativa
-- [ ] 2.3 Consulta e configuração pela CLI: `status [--json]`, `stats [--json]`, `config show/set/reset [--json]`, saída legível, token só por prompt/stdin e mudanças valendo na próxima sessão
+- [x] 2.3 Consulta e configuração pela CLI: `status [--json]`, `stats [--json]`, `config show/set/reset [--json]`, saída legível, token só por prompt/stdin e mudanças valendo na próxima sessão
 - [ ] 2.4 Som curto embutido no binário: reprodução Linux/Windows, falha não bloqueia, gancho de fallback BEL para TUI e abstração testável
 - [ ] 2.5 Ciclo completo sem suspensão: fim do trabalho com 1 som e contagem/estatística, pausa curta/longa por contagem com 3 sons ao fim, “pausa concluída” e testes com relógio/som falsos
 

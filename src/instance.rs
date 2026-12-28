@@ -53,6 +53,19 @@ pub fn phase_wire(phase: Phase) -> &'static str {
     }
 }
 
+pub fn phase_label(phase: Phase) -> &'static str {
+    use crate::cycle::BreakKind;
+    match phase {
+        Phase::Idle => "ocioso",
+        Phase::Working => "trabalhando",
+        Phase::Paused => "pausado",
+        Phase::Break(BreakKind::Short) => "pausa curta",
+        Phase::Break(BreakKind::Long) => "pausa longa",
+        Phase::BreakCompleted(BreakKind::Short) => "pausa concluída (curta)",
+        Phase::BreakCompleted(BreakKind::Long) => "pausa concluída (longa)",
+    }
+}
+
 pub fn phase_from_wire(value: &str) -> Option<Phase> {
     use crate::cycle::BreakKind;
     match value {
@@ -585,13 +598,17 @@ async fn handle_connection(
 }
 
 pub fn format_status(snapshot: &StatusSnapshot) -> String {
-    let mut lines = vec![format!("fase: {}", phase_wire(snapshot.phase))];
+    let mut lines = vec![
+        "fonte: normal".to_string(),
+        format!("fase: {}", phase_label(snapshot.phase)),
+    ];
     if let Some(secs) = snapshot.remaining_secs {
         lines.push(format!("restante: {:02}:{:02}", secs / 60, secs % 60));
     }
-    if let Some(task) = &snapshot.task {
-        lines.push(format!("tarefa: {task}"));
-    }
+    lines.push(format!(
+        "tarefa: {}",
+        snapshot.task.as_deref().unwrap_or("nenhuma")
+    ));
     lines.push(format!("ciclo: {}", snapshot.works_in_cycle));
     lines.push(format!(
         "suspensão: {}",
@@ -601,7 +618,19 @@ pub fn format_status(snapshot: &StatusSnapshot) -> String {
             "desligada"
         }
     ));
+    lines.push("SP: não conectado".to_string());
     lines.join("\n")
+}
+
+pub fn format_status_json(snapshot: &StatusSnapshot) -> String {
+    format!(
+        "{{\"running\":true,\"source\":\"normal\",\"phase\":{},\"remaining_seconds\":{},\"task\":{},\"cycle\":{},\"suspend\":{},\"sp_connected\":false}}",
+        crate::json::quote(phase_wire(snapshot.phase)),
+        crate::json::optional_u64(snapshot.remaining_secs),
+        crate::json::optional_string(snapshot.task.as_deref()),
+        snapshot.works_in_cycle,
+        snapshot.suspend
+    )
 }
 
 #[cfg(test)]
@@ -682,10 +711,35 @@ mod tests {
             total: 4,
             suspend: true,
         });
-        assert!(text.contains("fase: working"));
+        assert!(text.contains("fonte: normal"));
+        assert!(text.contains("fase: trabalhando"));
         assert!(text.contains("restante: 01:05"));
         assert!(text.contains("tarefa: tarefa"));
         assert!(text.contains("ciclo: 1"));
+        assert!(text.contains("suspensão: ligada"));
+        assert!(text.contains("SP: não conectado"));
+    }
+
+    #[test]
+    fn status_json_is_valid_and_escapes_task() {
+        let snapshot = StatusSnapshot {
+            phase: Phase::Paused,
+            remaining_secs: Some(90),
+            task: Some("a\"b\nc".to_string()),
+            works_in_cycle: 2,
+            daily: 1,
+            total: 4,
+            suspend: false,
+        };
+        let text = format_status_json(&snapshot);
+        assert!(text.contains("\"running\":true"));
+        assert!(text.contains("\"source\":\"normal\""));
+        assert!(text.contains("\"phase\":\"paused\""));
+        assert!(text.contains("\"remaining_seconds\":90"));
+        assert!(text.contains("\"task\":\"a\\\"b\\nc\""));
+        assert!(text.contains("\"cycle\":2"));
+        assert!(text.contains("\"suspend\":false"));
+        assert!(text.contains("\"sp_connected\":false"));
     }
 
     #[test]

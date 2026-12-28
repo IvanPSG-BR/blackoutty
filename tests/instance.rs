@@ -55,6 +55,19 @@ impl TempEnv {
     fn run(&self, args: &[&str]) -> std::process::Output {
         self.command(args).output().unwrap()
     }
+
+    fn run_with_stdin(&self, args: &[&str], input: &str) -> std::process::Output {
+        let mut command = self.command(args);
+        command.stdin(Stdio::piped());
+        let mut child = command.spawn().unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
 }
 
 impl Drop for TempEnv {
@@ -154,7 +167,7 @@ fn single_instance_accepts_status_and_shutdown() {
     let output = env.run(&["status"]);
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("fase: idle"), "saída: {stdout}");
+    assert!(stdout.contains("fase: ocioso"), "saída: {stdout}");
 
     let output = env.run(&["shutdown"]);
     assert!(output.status.success());
@@ -370,6 +383,176 @@ fn cli_control_without_instance_reports_state_errors() {
         );
     }
     assert!(!env.endpoint_path().exists());
+}
+
+#[test]
+fn status_json_without_instance_reports_not_running() {
+    let env = TempEnv::new("status-json-absent");
+    let output = env.run(&["status", "--json"]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "{\"running\":false}"
+    );
+    assert!(!env.endpoint_path().exists());
+
+    let output = env.run(&["status", "extra"]);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn stats_reports_daily_total_and_rolls_over_date() {
+    let env = TempEnv::new("stats");
+    let output = env.run(&["stats", "--json"]);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "{\"daily\":0,\"total\":0}"
+    );
+
+    let state_dir = env.data.join("blackoutty");
+    fs::create_dir_all(&state_dir).unwrap();
+    let state_path = state_dir.join("state");
+    let today = SystemEnvironment.today();
+    fs::write(
+        &state_path,
+        format!("date = {today}\ndaily = 2\ntotal = 5\ncycle = 0\n"),
+    )
+    .unwrap();
+    let output = env.run(&["stats"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("hoje: 2"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("total: 5"));
+    let output = env.run(&["stats", "--json"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "{\"daily\":2,\"total\":5}"
+    );
+
+    fs::write(
+        &state_path,
+        "date = 2000-01-01\ndaily = 9\ntotal = 12\ncycle = 1\n",
+    )
+    .unwrap();
+    let output = env.run(&["stats", "--json"]);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "{\"daily\":0,\"total\":12}"
+    );
+}
+
+#[test]
+fn config_show_set_reset_and_token_via_stdin() {
+    let env = TempEnv::new("config-cli");
+    let output = env.run(&["config", "show", "--json"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"work\":25"));
+    assert!(stdout.contains("\"sp_token\":null"));
+
+    let output = env.run(&["config", "set", "work", "30"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("work = 30"));
+    let output = env.run(&["config", "show", "--json"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"work\":30"));
+
+    let output = env.run(&["config", "set", "work", "0"]);
+    assert!(!output.status.success());
+    let output = env.run(&["config", "show", "--json"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("\"work\":30"));
+
+    let output = env.run(&["config", "set", "sound", "false"]);
+    assert!(output.status.success());
+
+    let secret = "segredo-super-secreto";
+    let output = env.run_with_stdin(&["config", "set", "sp_token"], &format!("{secret}\n"));
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let all_output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!all_output.contains(secret));
+
+    let output = env.run(&["config", "show", "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains(secret));
+    assert!(stdout.contains("\"sp_token\":\"********\""));
+
+    let output = env.run(&["config", "set", "sp_token", secret]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("stdin"));
+
+    let output = env.run(&["config", "reset", "work"]);
+    assert!(output.status.success());
+    let output = env.run(&["config", "show", "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"work\":25"));
+    assert!(stdout.contains("\"sound\":false"));
+    assert!(stdout.contains("\"sp_token\":\"********\""));
+
+    let output = env.run(&["config", "reset"]);
+    assert!(output.status.success());
+    let output = env.run(&["config", "show", "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"work\":25"));
+    assert!(stdout.contains("\"sound\":true"));
+    assert!(stdout.contains("\"sp_token\":null"));
+
+    let output = env.run(&["config", "reset", "inexistente"]);
+    assert!(!output.status.success());
+}
+
+#[test]
+fn status_json_reports_running_state_and_config_changes_only_next_session() {
+    let env = TempEnv::new("status-json-running");
+    let endpoint_path = env.endpoint_path();
+    let config_dir = env.config.join("blackoutty");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("config"), "work = 1\n").unwrap();
+
+    let output = env.run(&["start", "--task", "a\"b\\c", "--no-suspend"]);
+    assert!(output.status.success());
+    let endpoint_before = read_endpoint(&endpoint_path).unwrap();
+    let mut holder = InstanceClient::connect(&endpoint_path).unwrap().unwrap();
+    holder.attach().unwrap();
+
+    let output = env.run(&["status", "--json"]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("\"running\":true"));
+    assert!(stdout.contains("\"source\":\"normal\""));
+    assert!(stdout.contains("\"phase\":\"working\""));
+    assert!(stdout.contains("\"task\":\"a\\\"b\\\\c\""));
+    assert!(stdout.contains("\"remaining_seconds\":"));
+    assert!(stdout.contains("\"suspend\":false"));
+    assert!(stdout.contains("\"sp_connected\":false"));
+
+    let output = env.run(&["status"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("fonte: normal"));
+    assert!(stdout.contains("fase: trabalhando"));
+    assert!(stdout.contains("tarefa: a\"b\\c"));
+    assert!(stdout.contains("suspensão: desligada"));
+    assert!(stdout.contains("SP: não conectado"));
+
+    assert!(env.run(&["config", "set", "work", "2"]).status.success());
+    let current = holder.status().unwrap();
+    assert!(current.remaining_secs.unwrap() <= 60);
+    assert!(env.run(&["cancel"]).status.success());
+    assert!(env.run(&["start"]).status.success());
+    let next = holder.status().unwrap();
+    assert!(next.remaining_secs.unwrap() > 100);
+    let endpoint_after = read_endpoint(&endpoint_path).unwrap();
+    assert_eq!(endpoint_before.port, endpoint_after.port);
+    assert_eq!(endpoint_before.token, endpoint_after.token);
+
+    holder.shutdown().unwrap();
+    wait_for_endpoint_removal(&endpoint_path);
 }
 
 #[test]

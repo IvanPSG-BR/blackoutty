@@ -155,6 +155,24 @@ impl Config {
         Ok(())
     }
 
+    pub fn reset(&mut self, key: Option<&str>) -> Result<(), ConfigError> {
+        let defaults = Self::default();
+        let mut updated = self.clone();
+        match key {
+            None => updated = defaults,
+            Some("work") => updated.work_minutes = defaults.work_minutes,
+            Some("break") => updated.break_minutes = defaults.break_minutes,
+            Some("long_break") => updated.long_break_minutes = defaults.long_break_minutes,
+            Some("long_break_every") => updated.long_break_every = defaults.long_break_every,
+            Some("sound") => updated.sound = defaults.sound,
+            Some("sp_token") => updated.sp_token = defaults.sp_token,
+            Some(other) => return Err(ConfigError::UnknownKey(other.to_string())),
+        }
+        updated.validate()?;
+        *self = updated;
+        Ok(())
+    }
+
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         match fs::read_to_string(path) {
             Ok(content) => Self::parse(&content),
@@ -355,6 +373,27 @@ mod tests {
                 "conteúdo {content:?} gerou {err:?}, esperado {expected:?}"
             );
         }
+    }
+
+    #[test]
+    fn reset_restores_one_key_or_all_defaults() {
+        let mut config = Config {
+            work_minutes: 40,
+            break_minutes: 10,
+            long_break_minutes: 20,
+            long_break_every: 3,
+            sound: false,
+            sp_token: Some("segredo".to_string()),
+        };
+        config.reset(Some("work")).unwrap();
+        assert_eq!(config.work_minutes, 25);
+        assert_eq!(config.break_minutes, 10);
+        assert_eq!(config.sp_token.as_deref(), Some("segredo"));
+        config.reset(Some("sp_token")).unwrap();
+        assert_eq!(config.sp_token, None);
+        assert!(config.reset(Some("inexistente")).is_err());
+        config.reset(None).unwrap();
+        assert_eq!(config, Config::default());
     }
 
     #[test]
