@@ -26,6 +26,7 @@ pub enum IpcError {
     Io(io::Error),
     Path(String),
     Protocol(String),
+    Server(String),
     Auth,
     Spawn(io::Error),
 }
@@ -36,6 +37,7 @@ impl fmt::Display for IpcError {
             Self::Io(source) => write!(f, "falha de IPC: {source}"),
             Self::Path(message) => write!(f, "{message}"),
             Self::Protocol(message) => write!(f, "protocolo IPC inválido: {message}"),
+            Self::Server(message) => write!(f, "{message}"),
             Self::Auth => write!(f, "instância recusou a autenticação"),
             Self::Spawn(source) => write!(f, "falha ao iniciar instância: {source}"),
         }
@@ -123,7 +125,7 @@ impl IpcClient {
     pub fn request_ok(&mut self, command: &str, args: &[&str]) -> Result<Fields, IpcError> {
         match self.request(command, args)? {
             Response::Ok(fields) => Ok(fields),
-            Response::Err(message) => Err(IpcError::Protocol(message)),
+            Response::Err(message) => Err(IpcError::Server(message)),
         }
     }
 }

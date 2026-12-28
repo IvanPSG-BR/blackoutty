@@ -31,6 +31,7 @@ pub struct StartOptions {
     pub work_minutes: Option<u32>,
     pub break_minutes: Option<u32>,
     pub task: Option<String>,
+    pub no_suspend: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,7 @@ struct SessionSettings {
     short_break: Duration,
     long_break: Duration,
     long_break_every: u32,
+    no_suspend: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +156,7 @@ impl Cycle {
             short_break,
             long_break,
             long_break_every: config.long_break_every,
+            no_suspend: options.no_suspend,
         });
         self.state = State::Working { deadline };
         Ok(())
@@ -269,6 +272,12 @@ impl Cycle {
 
     pub fn works_in_cycle(&self) -> u32 {
         self.works_in_cycle
+    }
+
+    pub fn no_suspend(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.no_suspend)
     }
 
     pub fn stats(&self) -> &Stats {
@@ -467,6 +476,7 @@ mod tests {
             work_minutes: Some(1),
             break_minutes: Some(2),
             task: Some("tarefa".to_string()),
+            ..Default::default()
         };
         cycle.start(&env, &config, first).unwrap();
         env.advance(minutes(1));
@@ -481,6 +491,28 @@ mod tests {
         assert_eq!(cycle.phase(), Phase::Working);
         assert_eq!(cycle.task(), Some("tarefa"));
         assert_eq!(cycle.remaining(&env), Some(minutes(25)));
+    }
+
+    #[test]
+    fn no_suspend_is_per_session_and_cleared_by_cancel() {
+        let config = config();
+        let (mut cycle, env) = setup();
+        assert!(!cycle.no_suspend());
+        cycle
+            .start(
+                &env,
+                &config,
+                StartOptions {
+                    no_suspend: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(cycle.no_suspend());
+        cycle.cancel().unwrap();
+        assert!(!cycle.no_suspend());
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        assert!(!cycle.no_suspend());
     }
 
     #[test]

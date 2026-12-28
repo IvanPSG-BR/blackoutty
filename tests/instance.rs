@@ -232,6 +232,147 @@ fn connect_or_spawn_starts_once_and_reuses_instance() {
 }
 
 #[test]
+fn cli_cycle_start_pause_resume_cancel_and_errors() {
+    let env = TempEnv::new("cli-cycle");
+    let endpoint_path = env.endpoint_path();
+    let output = env.run(&[
+        "start",
+        "--task",
+        "foco",
+        "--work",
+        "1",
+        "--break",
+        "2",
+        "--no-suspend",
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("sessão iniciada"));
+    assert!(!env.config.join("blackoutty").exists());
+
+    let mut holder = InstanceClient::connect(&endpoint_path).unwrap().unwrap();
+    holder.attach().unwrap();
+    let snapshot = holder.status().unwrap();
+    assert_eq!(snapshot.phase, Phase::Working);
+    assert_eq!(snapshot.task.as_deref(), Some("foco"));
+    assert!(snapshot.remaining_secs.unwrap() <= 60);
+    assert!(!snapshot.suspend);
+
+    let output = env.run(&["start"]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("já existe uma sessão ativa"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let output = env.run(&["pause"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("trabalho pausado"));
+    assert_eq!(holder.status().unwrap().phase, Phase::Paused);
+
+    let output = env.run(&["pause"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("não há trabalho em andamento"));
+
+    let output = env.run(&["resume"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("trabalho retomado"));
+    assert_eq!(holder.status().unwrap().phase, Phase::Working);
+
+    let output = env.run(&["resume"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("não há trabalho pausado"));
+
+    let output = env.run(&["cancel"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("sessão cancelada"));
+    let snapshot = holder.status().unwrap();
+    assert_eq!(snapshot.phase, Phase::Idle);
+    assert!(snapshot.suspend);
+
+    let output = env.run(&["cancel"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("não há sessão ativa"));
+
+    let output = env.run(&["start"]);
+    assert!(output.status.success());
+    let snapshot = holder.status().unwrap();
+    assert_eq!(snapshot.phase, Phase::Working);
+    assert_eq!(snapshot.task.as_deref(), Some("foco"));
+    assert!(snapshot.suspend);
+    assert!(snapshot.remaining_secs.unwrap() > 1400);
+
+    holder.shutdown().unwrap();
+    wait_for_endpoint_removal(&endpoint_path);
+}
+
+#[test]
+fn cli_start_rejects_invalid_arguments_and_reloads_config_next_session() {
+    let env = TempEnv::new("cli-config");
+    let endpoint_path = env.endpoint_path();
+
+    for args in [
+        vec!["start", "--work", "abc"],
+        vec!["start", "--task"],
+        vec!["start", "--desconhecido"],
+        vec!["pause", "extra"],
+    ] {
+        let output = env.run(&args);
+        assert!(!output.status.success(), "args: {args:?}");
+    }
+    assert!(!endpoint_path.exists());
+
+    let config_dir = env.config.join("blackoutty");
+    fs::create_dir_all(&config_dir).unwrap();
+    let config_path = config_dir.join("config");
+    fs::write(&config_path, "work = 1\n").unwrap();
+    assert!(env.run(&["start"]).status.success());
+    let mut holder = InstanceClient::connect(&endpoint_path).unwrap().unwrap();
+    holder.attach().unwrap();
+    let first = holder.status().unwrap();
+    assert!(first.remaining_secs.unwrap() <= 60);
+    assert!(env.run(&["cancel"]).status.success());
+
+    fs::write(&config_path, "work = 2\n").unwrap();
+    assert!(env.run(&["start"]).status.success());
+    let second = holder.status().unwrap();
+    assert!(second.remaining_secs.unwrap() > 100);
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), "work = 2\n");
+    assert!(env.run(&["cancel"]).status.success());
+
+    let output = env.run(&["start", "--work", "0"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("duração inválida para work"));
+
+    holder.shutdown().unwrap();
+    wait_for_endpoint_removal(&endpoint_path);
+}
+
+#[test]
+fn cli_control_without_instance_reports_state_errors() {
+    let env = TempEnv::new("cli-absent");
+    let cases = [
+        ("pause", "não há trabalho em andamento"),
+        ("resume", "não há trabalho pausado"),
+        ("cancel", "não há sessão ativa"),
+    ];
+    for (command, expected) in cases {
+        let output = env.run(&[command]);
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(expected),
+            "comando {command}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    assert!(!env.endpoint_path().exists());
+}
+
+#[test]
 fn state_events_are_persisted_and_restored() {
     let env = TempEnv::new("restore");
     let state_dir = env.data.join("blackoutty");

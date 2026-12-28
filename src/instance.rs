@@ -8,7 +8,8 @@ use tokio::net::{TcpListener, TcpStream, tcp::OwnedReadHalf};
 use tokio::sync::Mutex;
 
 use crate::clock::{Environment, SystemEnvironment};
-use crate::cycle::{Cycle, Event, Phase};
+use crate::config::{Config, default_config_path};
+use crate::cycle::{Cycle, Event, Phase, StartOptions};
 use crate::ipc::{
     Endpoint, Fields, IpcClient, IpcError, acquire_instance_lock, connect_endpoint,
     default_instance_path, ensure_running_with_env, format_err, format_ok, generate_token,
@@ -21,6 +22,14 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 const TICK_INTERVAL: Duration = Duration::from_millis(50);
 const MAX_LINE_BYTES: usize = 16 * 1024;
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StartRequest {
+    pub task: Option<String>,
+    pub work_minutes: Option<u32>,
+    pub break_minutes: Option<u32>,
+    pub no_suspend: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusSnapshot {
     pub phase: Phase,
@@ -29,6 +38,7 @@ pub struct StatusSnapshot {
     pub works_in_cycle: u32,
     pub daily: u64,
     pub total: u64,
+    pub suspend: bool,
 }
 
 pub fn phase_wire(phase: Phase) -> &'static str {
@@ -71,6 +81,10 @@ impl StatusSnapshot {
             ("cycle".to_string(), self.works_in_cycle.to_string()),
             ("daily".to_string(), self.daily.to_string()),
             ("total".to_string(), self.total.to_string()),
+            (
+                "suspend".to_string(),
+                if self.suspend { "on" } else { "off" }.to_string(),
+            ),
         ]
     }
 
@@ -116,6 +130,11 @@ impl StatusSnapshot {
         let total = required("total")?
             .parse::<u64>()
             .map_err(|_| IpcError::Protocol("total inválido".into()))?;
+        let suspend = match required("suspend")?.as_str() {
+            "on" => true,
+            "off" => false,
+            other => return Err(IpcError::Protocol(format!("suspensão inválida: {other}"))),
+        };
         Ok(Self {
             phase,
             remaining_secs,
@@ -123,6 +142,7 @@ impl StatusSnapshot {
             works_in_cycle,
             daily,
             total,
+            suspend,
         })
     }
 }
@@ -155,6 +175,37 @@ impl InstanceClient {
         StatusSnapshot::from_fields(&fields)
     }
 
+    pub fn start(&mut self, request: &StartRequest) -> Result<(), IpcError> {
+        let task = request.task.clone().unwrap_or_default();
+        let work = request
+            .work_minutes
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let pause = request
+            .break_minutes
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        let no_suspend = if request.no_suspend { "true" } else { "false" };
+        self.inner
+            .request_ok("START", &[&task, &work, &pause, no_suspend])?;
+        Ok(())
+    }
+
+    pub fn pause(&mut self) -> Result<(), IpcError> {
+        self.inner.request_ok("PAUSE", &[])?;
+        Ok(())
+    }
+
+    pub fn resume(&mut self) -> Result<(), IpcError> {
+        self.inner.request_ok("RESUME", &[])?;
+        Ok(())
+    }
+
+    pub fn cancel(&mut self) -> Result<(), IpcError> {
+        self.inner.request_ok("CANCEL", &[])?;
+        Ok(())
+    }
+
     pub fn attach(&mut self) -> Result<(), IpcError> {
         self.inner.request_ok("ATTACH", &[])?;
         Ok(())
@@ -174,6 +225,7 @@ impl InstanceClient {
 struct ServiceState<E: Environment> {
     env: E,
     cycle: Cycle,
+    config_path: PathBuf,
     state_path: PathBuf,
     attached: usize,
     connections: usize,
@@ -183,6 +235,29 @@ struct ServiceState<E: Environment> {
 impl<E: Environment> ServiceState<E> {
     fn tick(&mut self) -> Vec<Event> {
         self.cycle.tick(&self.env)
+    }
+
+    fn start(&mut self, options: StartOptions) -> Result<(), String> {
+        let config = Config::load(&self.config_path).map_err(|error| error.to_string())?;
+        self.cycle
+            .start(&self.env, &config, options)
+            .map_err(|error| error.to_string())
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        self.cycle
+            .pause(&self.env)
+            .map_err(|error| error.to_string())
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        self.cycle
+            .resume(&self.env)
+            .map_err(|error| error.to_string())
+    }
+
+    fn cancel(&mut self) -> Result<(), String> {
+        self.cycle.cancel().map_err(|error| error.to_string())
     }
 
     fn persist(&self) {
@@ -200,8 +275,43 @@ impl<E: Environment> ServiceState<E> {
             works_in_cycle: self.cycle.works_in_cycle(),
             daily: self.cycle.stats().daily_for(self.env.today()),
             total: self.cycle.stats().total(),
+            suspend: !self.cycle.no_suspend(),
         }
     }
+}
+
+fn parse_start_args(args: &[String]) -> Result<StartOptions, String> {
+    if args.len() != 4 {
+        return Err("argumentos inválidos para start".to_string());
+    }
+    let task = if args[0].is_empty() {
+        None
+    } else {
+        Some(args[0].clone())
+    };
+    let parse_optional = |name: &str, value: &str| -> Result<Option<u32>, String> {
+        if value.is_empty() {
+            Ok(None)
+        } else {
+            value
+                .parse::<u32>()
+                .map(Some)
+                .map_err(|_| format!("{name} deve ser um inteiro não negativo"))
+        }
+    };
+    let work_minutes = parse_optional("work", &args[1])?;
+    let break_minutes = parse_optional("break", &args[2])?;
+    let no_suspend = match args[3].as_str() {
+        "true" => true,
+        "false" => false,
+        _ => return Err("no_suspend inválido".to_string()),
+    };
+    Ok(StartOptions {
+        work_minutes,
+        break_minutes,
+        task,
+        no_suspend,
+    })
 }
 
 fn phase_keeps_alive(phase: Phase) -> bool {
@@ -210,6 +320,7 @@ fn phase_keeps_alive(phase: Phase) -> bool {
 
 pub async fn serve_instance() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let state_path = default_state_path()?;
+    let config_path = default_config_path()?;
     let instance_path = default_instance_path()?;
     let directory = instance_path
         .parent()
@@ -237,6 +348,7 @@ pub async fn serve_instance() -> Result<(), Box<dyn std::error::Error + Send + S
     let state = Arc::new(Mutex::new(ServiceState::<SystemEnvironment> {
         env,
         cycle,
+        config_path,
         state_path,
         attached: 0,
         connections: 0,
@@ -403,6 +515,37 @@ async fn handle_connection(
                     .collect::<Vec<_>>();
                 format_ok(&formatted)
             }
+            "START" => match parse_start_args(&args) {
+                Ok(options) => {
+                    let mut service = state.lock().await;
+                    match service.start(options) {
+                        Ok(()) => "OK\n".to_string(),
+                        Err(message) => format_err(&message),
+                    }
+                }
+                Err(message) => format_err(&message),
+            },
+            "PAUSE" if args.is_empty() => {
+                let mut service = state.lock().await;
+                match service.pause() {
+                    Ok(()) => "OK\n".to_string(),
+                    Err(message) => format_err(&message),
+                }
+            }
+            "RESUME" if args.is_empty() => {
+                let mut service = state.lock().await;
+                match service.resume() {
+                    Ok(()) => "OK\n".to_string(),
+                    Err(message) => format_err(&message),
+                }
+            }
+            "CANCEL" if args.is_empty() => {
+                let mut service = state.lock().await;
+                match service.cancel() {
+                    Ok(()) => "OK\n".to_string(),
+                    Err(message) => format_err(&message),
+                }
+            }
             "ATTACH" if args.is_empty() => {
                 if !attached {
                     state.lock().await.attached += 1;
@@ -450,6 +593,14 @@ pub fn format_status(snapshot: &StatusSnapshot) -> String {
         lines.push(format!("tarefa: {task}"));
     }
     lines.push(format!("ciclo: {}", snapshot.works_in_cycle));
+    lines.push(format!(
+        "suspensão: {}",
+        if snapshot.suspend {
+            "ligada"
+        } else {
+            "desligada"
+        }
+    ));
     lines.join("\n")
 }
 
@@ -492,6 +643,7 @@ mod tests {
             works_in_cycle: 2,
             daily: 3,
             total: 9,
+            suspend: false,
         };
         let fields = snapshot.to_fields();
         assert_eq!(StatusSnapshot::from_fields(&fields).unwrap(), snapshot);
@@ -502,6 +654,7 @@ mod tests {
             works_in_cycle: 0,
             daily: 0,
             total: 0,
+            suspend: true,
         };
         assert_eq!(
             StatusSnapshot::from_fields(&cloneless.to_fields()).unwrap(),
@@ -527,6 +680,7 @@ mod tests {
             works_in_cycle: 1,
             daily: 1,
             total: 4,
+            suspend: true,
         });
         assert!(text.contains("fase: working"));
         assert!(text.contains("restante: 01:05"));
@@ -568,6 +722,7 @@ mod tests {
         let mut state = ServiceState {
             env,
             cycle,
+            config_path: dir.join("blackoutty").join("config"),
             state_path: state_path.clone(),
             attached: 0,
             connections: 0,
