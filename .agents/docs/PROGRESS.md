@@ -2,39 +2,22 @@
 
 ## Estado atual
 
-- Marco atual: Marco 0 — Baseline e fundação
-- Status: em execução
-- Último slice revisado: 0.1 — Baseline Rust compilável
-- Concluído: baseline Rust compila, passa no gate local e a TUI abre/encerra por `Q`/`Ctrl+C`; baseline preservado em `main`.
+- Marco atual: Marco 0 — concluído; PR aberto aguardando revisão/merge do usuário
+- Status: Marco 1 não iniciado
+- Último slice revisado: 0.2 — CI multiplataforma
+- Concluído: baseline Rust compila, passa no gate local e a TUI abre/encerra por `Q`/`Ctrl+C`; CI valida Linux/Windows com fmt/clippy/test, verifica build aarch64 Linux e não usa macOS.
 
 ## Próximo slice
 
-### Slice 0.2 — CI multiplataforma
-
-**Objetivo:** Ajustar o pipeline de CI para validar Linux e Windows com fmt/clippy/test e verificar a compilação para aarch64 Linux, removendo macOS.
-
-**Critério de aceite:**
-- [ ] CI roda fmt, clippy e testes em Linux e Windows.
-- [ ] CI verifica o build para aarch64 Linux.
-- [ ] Jobs e etapas de macOS removidos.
-- [ ] Workflow continua cobrindo pull requests e pushes relevantes, sem funcionalidades ou deploy novos.
-
-**Verificação:**
-- [ ] Gate local: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`.
-- [ ] Revisão do workflow e validação da sintaxe YAML local.
-- [ ] Evidência do workflow no PR ou limitação registrada se não houver execução no GitHub Actions.
-
-**Dependências:** Slice 0.1
-**Escopo provável:** Workflow de CI; sem funcionalidades novas.
-**Tamanho estimado:** Pequeno
+Marco 1 não iniciado. Após o merge do PR do Marco 0, detalhar o slice 1.1 — configuração única no diretório padrão do SO.
 
 ## Roadmap aprovado
 
-Status: em execução.
+Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
-- [ ] 0.2 CI multiplataforma: Linux + Windows com fmt/clippy/test e check de build aarch64 Linux; remover macOS (próximo slice)
+- [x] 0.2 CI multiplataforma: Linux + Windows com fmt/clippy/test e check de build aarch64 Linux; remover macOS
 
 ### Marco 1 — Núcleo, configuração e persistência
 - [ ] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
@@ -80,6 +63,7 @@ Status: em execução.
 - Slices que excederem ~300 linhas ou tocarem subsistemas demais serão subdivididos ao serem detalhados como próximo slice.
 - Dependências novas (bandeja, áudio, IPC nativo etc.) exigem aprovação prévia antes de adicionar.
 - Suspensão real, despertar e instalação em hardware ficam para smoke test manual do usuário; desenvolvimento e testes usam fakes.
+- `Cargo.lock` permanece não versionado; se a reprodução de builds exigir, versionar e usar `--locked` em slice próprio.
 
 ## Bloqueios
 
