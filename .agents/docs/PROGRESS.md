@@ -2,27 +2,27 @@
 
 ## Estado atual
 
-- Marco atual: Marco 0 — concluído; PR aberto aguardando revisão/merge do usuário
-- Status: Marco 1 não iniciado
-- Último slice revisado: 0.2 — CI multiplataforma
-- Concluído: baseline Rust compila, passa no gate local e a TUI abre/encerra por `Q`/`Ctrl+C`; CI valida Linux/Windows com fmt/clippy/test, verifica build aarch64 Linux e não usa macOS.
+- Marco atual: Marco 1 — concluído; PR aberto aguardando revisão/merge do usuário
+- Status: aguardando revisão/merge do PR do Marco 1; Marco 2 não iniciado
+- Último slice revisado: 1.3 — persistência de estatísticas e progresso do ciclo
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; 29 testes passam e gate limpo.
 
 ## Próximo slice
 
-Marco 1 não iniciado. Após o merge do PR do Marco 0, detalhar o slice 1.1 — configuração única no diretório padrão do SO.
+Marco 1 concluído. Após o merge do PR do Marco 1, detalhar o slice 2.1 — instância única sob demanda e protocolo IPC local.
 
 ## Roadmap aprovado
 
-Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
+Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
 - [x] 0.2 CI multiplataforma: Linux + Windows com fmt/clippy/test e check de build aarch64 Linux; remover macOS
 
 ### Marco 1 — Núcleo, configuração e persistência
-- [ ] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
-- [ ] 1.2 Relógio/ambiente abstratos + regras do ciclo normal e da pausa longa em memória (estados, start/pause/resume/cancel, tarefa, ciclo, estatísticas)
-- [ ] 1.3 Persistência de estatísticas e progresso do ciclo: total diário com virada de data, acumulado, retenção/restauração e reset após pausa longa
+- [x] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
+- [x] 1.2 Relógio/ambiente abstratos + regras do ciclo normal e da pausa longa em memória (estados, start/pause/resume/cancel, tarefa, ciclo, estatísticas)
+- [x] 1.3 Persistência de estatísticas e progresso do ciclo: total diário com virada de data, acumulado, retenção/restauração e reset após pausa longa
 
 ### Marco 2 — Instância compartilhada e CLI do modo normal
 - [ ] 2.1 Instância única sob demanda + protocolo IPC local: attach/controle, `status` não inicia instância, `shutdown`, saída quando ociosa sem UIs
@@ -64,6 +64,9 @@ Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 - Dependências novas (bandeja, áudio, IPC nativo etc.) exigem aprovação prévia antes de adicionar.
 - Suspensão real, despertar e instalação em hardware ficam para smoke test manual do usuário; desenvolvimento e testes usam fakes.
 - `Cargo.lock` permanece não versionado; se a reprodução de builds exigir, versionar e usar `--locked` em slice próprio.
+- Formato do arquivo de configuração: texto `chave = valor`, uma chave por linha, comentários com `#`; chaves ausentes usam o padrão. No Windows a restrição do arquivo de configuração usa a ACL herdada de `%APPDATA%` (o perfil do usuário), sem API nativa adicional; em Unix o arquivo fica com modo 0600.
+- Override `--break` da sessão altera a pausa curta; a pausa longa continua vindo de `long_break` da configuração. `start` sem tarefa mantém a tarefa já definida no estado (que pode ter sido editada antes).
+- Estado persistido fica em arquivo `chave = valor` no diretório de dados padrão do SO (`date`, `daily`, `total`, `cycle`) e guarda apenas estatísticas e progresso do ciclo; fase ativa, tarefa e timer reiniciam ociosos após restauração. A virada de data é normalizada ao carregar e só é regravada no próximo salvamento.
 
 ## Bloqueios
 
