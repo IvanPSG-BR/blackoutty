@@ -103,6 +103,17 @@ impl Cycle {
         }
     }
 
+    pub fn restore(today: LocalDate, mut stats: Stats, works_in_cycle: u32) -> Self {
+        stats.roll_to(today);
+        Self {
+            state: State::Idle,
+            task: None,
+            works_in_cycle,
+            stats,
+            session: None,
+        }
+    }
+
     pub fn start(
         &mut self,
         env: &dyn Environment,

@@ -2,39 +2,18 @@
 
 ## Estado atual
 
-- Marco atual: Marco 1 — em andamento
-- Status: slices 1.1 e 1.2 revisados; slice 1.3 não iniciado
-- Último slice revisado: 1.2 — relógio/ambiente e regras do ciclo em memória
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas com virada de data; 23 testes passam e gate limpo.
+- Marco atual: Marco 1 — concluído; PR aberto aguardando revisão/merge do usuário
+- Status: aguardando revisão/merge do PR do Marco 1; Marco 2 não iniciado
+- Último slice revisado: 1.3 — persistência de estatísticas e progresso do ciclo
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; 29 testes passam e gate limpo.
 
 ## Próximo slice
 
-### Slice 1.2 — Relógio/ambiente e regras do ciclo em memória
-
-**Objetivo:** abstrair relógio/data local e implementar em memória as regras do ciclo normal e da pausa longa: estados, `start`/`pause`/`resume`/`cancel`, tarefa, progresso do ciclo e estatísticas diária/acumulada com virada de data.
-
-**Critério de aceite:**
-- [x] Ambiente abstrato fornece instante atual e data local, com implementação do sistema e relógio falso nos testes.
-- [x] `start` respeita configuração e overrides apenas da sessão, rejeita sessão ativa e iniciar a partir de pausa concluída funciona.
-- [x] `pause`, `resume` e `cancel` preservam a spec: pausa guarda tempo restante, retomada continua dele e cancelamento não conta trabalho.
-- [x] Tarefa pode ser definida no `start` e editada apenas em ocioso, pausado ou pausa concluída.
-- [x] Fim do trabalho conta nas estatísticas, avança o ciclo e inicia pausa curta ou longa; pausa longa só ocorre com `long_break > 0` a cada `long_break_every` trabalhos concluídos e zera o progresso ao concluir.
-- [x] Estatística diária zera na virada de data; acumulada nunca zera.
-- [x] Testes cobrem transições, erros de estado, overrides, pausa longa, virada de data e tarefa.
-
-**Verificação:**
-- [x] Testes: `cargo test --all-targets` — 23 testes passam.
-- [x] Build/lint: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` — sem avisos.
-
-**Dependências:** 1.1
-
-**Escopo provável:** relógio/ambiente, estatísticas e máquina de estados do ciclo, sem som, suspensão, CLI, TUI ou persistência.
-
-**Tamanho estimado:** Médio
+Marco 1 concluído. Após o merge do PR do Marco 1, detalhar o slice 2.1 — instância única sob demanda e protocolo IPC local.
 
 ## Roadmap aprovado
 
-Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
+Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
@@ -43,7 +22,7 @@ Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 ### Marco 1 — Núcleo, configuração e persistência
 - [x] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
 - [x] 1.2 Relógio/ambiente abstratos + regras do ciclo normal e da pausa longa em memória (estados, start/pause/resume/cancel, tarefa, ciclo, estatísticas)
-- [ ] 1.3 Persistência de estatísticas e progresso do ciclo: total diário com virada de data, acumulado, retenção/restauração e reset após pausa longa
+- [x] 1.3 Persistência de estatísticas e progresso do ciclo: total diário com virada de data, acumulado, retenção/restauração e reset após pausa longa
 
 ### Marco 2 — Instância compartilhada e CLI do modo normal
 - [ ] 2.1 Instância única sob demanda + protocolo IPC local: attach/controle, `status` não inicia instância, `shutdown`, saída quando ociosa sem UIs
@@ -87,6 +66,7 @@ Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 - `Cargo.lock` permanece não versionado; se a reprodução de builds exigir, versionar e usar `--locked` em slice próprio.
 - Formato do arquivo de configuração: texto `chave = valor`, uma chave por linha, comentários com `#`; chaves ausentes usam o padrão. No Windows a restrição do arquivo de configuração usa a ACL herdada de `%APPDATA%` (o perfil do usuário), sem API nativa adicional; em Unix o arquivo fica com modo 0600.
 - Override `--break` da sessão altera a pausa curta; a pausa longa continua vindo de `long_break` da configuração. `start` sem tarefa mantém a tarefa já definida no estado (que pode ter sido editada antes).
+- Estado persistido fica em arquivo `chave = valor` no diretório de dados padrão do SO (`date`, `daily`, `total`, `cycle`) e guarda apenas estatísticas e progresso do ciclo; fase ativa, tarefa e timer reiniciam ociosos após restauração. A virada de data é normalizada ao carregar e só é regravada no próximo salvamento.
 
 ## Bloqueios
 

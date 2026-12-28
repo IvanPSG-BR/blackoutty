@@ -14,11 +14,21 @@ impl LocalDate {
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        let mut parts = value.split('-');
-        let year = parts.next()?.parse::<i32>().ok()?;
-        let month = parts.next()?.parse::<u8>().ok()?;
-        let day = parts.next()?.parse::<u8>().ok()?;
-        if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        let bytes = value.as_bytes();
+        if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+            return None;
+        }
+        if bytes
+            .iter()
+            .enumerate()
+            .any(|(index, byte)| !matches!(index, 4 | 7) && !byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let year = value[0..4].parse::<i32>().ok()?;
+        let month = value[5..7].parse::<u8>().ok()?;
+        let day = value[8..10].parse::<u8>().ok()?;
+        if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) {
             return None;
         }
         Some(Self { year, month, day })
@@ -28,6 +38,18 @@ impl LocalDate {
 impl fmt::Display for LocalDate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+            if leap { 29 } else { 28 }
+        }
+        _ => 0,
     }
 }
 
@@ -276,6 +298,14 @@ mod tests {
         assert_eq!(date.to_string(), "2026-12-28");
         assert_eq!(LocalDate::parse("2026-12-28"), Some(date));
         assert_eq!(LocalDate::parse("2026-13-01"), None);
+        assert_eq!(LocalDate::parse("2026-02-31"), None);
+        assert_eq!(LocalDate::parse("2026-1-1"), None);
+        assert_eq!(LocalDate::parse("+2026-12-28"), None);
+        assert_eq!(LocalDate::parse("2025-02-29"), None);
+        assert_eq!(
+            LocalDate::parse("2024-02-29"),
+            Some(LocalDate::new(2024, 2, 29))
+        );
         assert_eq!(LocalDate::parse("2026-12-28-1"), None);
         assert_eq!(LocalDate::parse("abc"), None);
     }

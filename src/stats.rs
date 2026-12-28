@@ -16,6 +16,10 @@ impl Stats {
         }
     }
 
+    pub(crate) fn from_parts(date: LocalDate, daily: u64, total: u64) -> Self {
+        Self { date, daily, total }
+    }
+
     pub fn date(&self) -> LocalDate {
         self.date
     }
