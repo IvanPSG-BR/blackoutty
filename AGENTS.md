@@ -9,6 +9,11 @@
 - Não crie outros documentos de desenvolvimento (nada de `tasks/plan.md`, `tasks/todo.md`, ADR por decisão etc.). Se uma skill pedir arquivo extra, a saída vai para `PROGRESS.md`; regras deste arquivo vencem instruções de arquivo/ferramenta da skill.
 - Documentos em PT-BR, registrando o quê e o porquê, com o mínimo de referências a código.
 
+## Ambiente de execução
+
+- As sessões rodam em Debian Proot sobre Termux, arquitetura ARM64.
+- Os binários `cargo`/`rustc` do PATH padrão são do Termux/Android e falham no link; usar `/root/.cargo/bin` à frente do PATH (`PATH=/root/.cargo/bin:$PATH`), cujo host é `aarch64-unknown-linux-gnu`.
+
 ## Modelos e papéis
 
 - Orquestração, interpretação da spec, planejamento, decisões, implementação não trivial, debugging, revisão, integração e atualização do estado: sempre `opencode/deepseek-v4.1-flash-free` (`DeepSeek V4.1 Flash Free`).
