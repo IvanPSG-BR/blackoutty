@@ -64,14 +64,10 @@ impl App {
     /// Reads the crossterm events and updates the state of [`App`].
     async fn handle_crossterm_events(&mut self) -> color_eyre::Result<()> {
         let event = self.event_stream.next().fuse().await;
-        match event {
-            Some(Ok(evt)) => match evt {
-                Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key_event(key),
-                Event::Mouse(_) => {}
-                Event::Resize(_, _) => {}
-                _ => {}
-            },
-            _ => {}
+        if let Some(Ok(Event::Key(key))) = event
+            && key.kind == KeyEventKind::Press
+        {
+            self.on_key_event(key);
         }
         Ok(())
     }
@@ -79,7 +75,7 @@ impl App {
     /// Handles the key events and updates the state of [`App`].
     fn on_key_event(&mut self, key: KeyEvent) {
         match (key.modifiers, key.code) {
-            (_, KeyCode::Esc | KeyCode::Char('q'))
+            (_, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q'))
             | (KeyModifiers::CONTROL, KeyCode::Char('c') | KeyCode::Char('C')) => self.quit(),
             // Add other key handlers here.
             _ => {}
