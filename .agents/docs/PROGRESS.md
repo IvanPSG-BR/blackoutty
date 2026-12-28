@@ -2,14 +2,33 @@
 
 ## Estado atual
 
-- Marco atual: Marco 0 — concluído; PR aberto aguardando revisão/merge do usuário
-- Status: Marco 1 não iniciado
-- Último slice revisado: 0.2 — CI multiplataforma
-- Concluído: baseline Rust compila, passa no gate local e a TUI abre/encerra por `Q`/`Ctrl+C`; CI valida Linux/Windows com fmt/clippy/test, verifica build aarch64 Linux e não usa macOS.
+- Marco atual: Marco 1 — em andamento
+- Status: slice 1.1 revisado; slice 1.2 não iniciado
+- Último slice revisado: 1.1 — configuração única no diretório padrão do SO
+- Concluído: configuração única com chaves/padrões, validação estrita, leitura/escrita atômica e arquivo restrito ao dono em Unix; 7 testes passam e gate limpo.
 
 ## Próximo slice
 
-Marco 1 não iniciado. Após o merge do PR do Marco 0, detalhar o slice 1.1 — configuração única no diretório padrão do SO.
+### Slice 1.1 — Configuração única no diretório padrão do SO
+
+**Objetivo:** fornecer a configuração única do aplicativo com chaves e padrões da spec, validação, leitura/escrita em arquivo no diretório padrão do SO, persistência atômica e restrição de acesso ao arquivo que contém o token.
+
+**Critério de aceite:**
+- [x] Chaves `work`, `break`, `long_break`, `long_break_every`, `sound` e `sp_token` com os padrões da spec.
+- [x] Valores inválidos, chaves desconhecidas e linhas malformadas são rejeitados com erro claro.
+- [x] Arquivo ausente carrega os padrões; salvar cria o diretório e o arquivo e uma falha não corrompe o arquivo anterior.
+- [x] Em Unix o arquivo é restrito ao dono; no Windows a restrição fica registrada como hipótese.
+- [x] Testes cobrem padrões, round-trip, validação, escrita atômica e permissões.
+
+**Verificação:**
+- [x] Testes: `cargo test --all-targets` — 7 testes passam.
+- [x] Build/lint: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` — sem avisos.
+
+**Dependências:** Nenhuma
+
+**Escopo provável:** módulo de configuração e armazenamento atômico, sem CLI/TUI.
+
+**Tamanho estimado:** Médio
 
 ## Roadmap aprovado
 
@@ -20,7 +39,7 @@ Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 - [x] 0.2 CI multiplataforma: Linux + Windows com fmt/clippy/test e check de build aarch64 Linux; remover macOS
 
 ### Marco 1 — Núcleo, configuração e persistência
-- [ ] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
+- [x] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
 - [ ] 1.2 Relógio/ambiente abstratos + regras do ciclo normal e da pausa longa em memória (estados, start/pause/resume/cancel, tarefa, ciclo, estatísticas)
 - [ ] 1.3 Persistência de estatísticas e progresso do ciclo: total diário com virada de data, acumulado, retenção/restauração e reset após pausa longa
 
@@ -64,6 +83,7 @@ Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 - Dependências novas (bandeja, áudio, IPC nativo etc.) exigem aprovação prévia antes de adicionar.
 - Suspensão real, despertar e instalação em hardware ficam para smoke test manual do usuário; desenvolvimento e testes usam fakes.
 - `Cargo.lock` permanece não versionado; se a reprodução de builds exigir, versionar e usar `--locked` em slice próprio.
+- Formato do arquivo de configuração: texto `chave = valor`, uma chave por linha, comentários com `#`; chaves ausentes usam o padrão. No Windows a restrição do arquivo de configuração usa a ACL herdada de `%APPDATA%` (o perfil do usuário), sem API nativa adicional; em Unix o arquivo fica com modo 0600.
 
 ## Bloqueios
 
