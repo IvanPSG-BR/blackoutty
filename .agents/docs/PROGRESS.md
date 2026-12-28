@@ -3,28 +3,28 @@
 ## Estado atual
 
 - Marco atual: Marco 2 — em andamento (branch `feature/marco-2`)
-- Status: Marco 1 concluído e integrado; slices 2.1 a 2.3 concluídos; slice 2.4 em andamento
-- Último slice revisado: 2.3 — consulta e configuração pela CLI
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; 44 testes unitários e 12 de integração passam e gate limpo.
+- Status: Marco 1 concluído e integrado; slices 2.1 a 2.4 concluídos; slice 2.5 em andamento
+- Último slice revisado: 2.4 — som curto embutido no binário
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; 48 testes unitários e 12 de integração passam e gate limpo.
 
 ## Próximo slice
 
-### Slice 2.4 — Som curto embutido no binário
+### Slice 2.5 — Ciclo completo sem suspensão
 
-**Objetivo:** embutir um aviso sonoro curto no binário, reproduzível em Linux e Windows via APIs do SO, com falha não bloqueante e gancho de fallback BEL para a TUI por trás de abstração testável.
+**Objetivo:** fechar o ciclo normal na instância: fim do trabalho toca 1 som e conta/estatística; fim da pausa curta/longa por contagem toca 3 sons e entra em “pausa concluída”, com sons falhando sem bloquear o fluxo e testes usando relógio e som falsos.
 
 **Critério de aceite:**
-- [ ] WAV curto validado fica embutido no binário e é usado na reprodução.
-- [ ] Reprodução Linux (ALSA via biblioteca dinâmica) e Windows (winmm) compila e retorna erro em vez de panicar quando indisponível.
-- [ ] `SoundPlayer`/`SystemSound` permitem fake em testes; `play` ignora contagem zero e falha não derruba o fluxo.
-- [ ] Gancho BEL testado: só escreve `\x07` em falha quando habilitado.
+- [ ] Ao terminar o trabalho, a fase entra em pausa curta/longa pela contagem, toca 1 som e registra contagem/estatística uma única vez.
+- [ ] Ao terminar a pausa por contagem, a instância exibe “pausa concluída”, toca 3 sons e não reinicia o ciclo nem a contagem automaticamente.
+- [ ] `sound = false` desliga os sons; falha de reprodução não altera a fase, a contagem nem persiste corrupção.
+- [ ] `status`/`status --json` refletem a pausa concluída e a contagem atualizada.
+- [ ] Testes de integração/unitários com relógio falso e som falso cobrem trabalho→pausa→pausa concluída, pausa longa, silêncio e falha de som.
 
 **Verificação:**
-- [ ] Testes unitários de WAV inválido/válido, fake de reprodução e fallback BEL.
 - [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`.
-- [ ] Reprodução real fica marcada como não verificada em hardware/Windows até smoke test manual.
+- [ ] Testes de integração do binário ou do serviço com ambiente falso e persistência em diretório temporário.
 
-**Dependências:** slice 2.1 (binário/instância). **Escopo provável:** módulo de som, ativo WAV embutido e abstração de reprodução. **Tamanho estimado:** Médio.
+**Dependências:** slices 2.1, 2.3 e 2.4. **Escopo provável:** integração de som/persistência no serviço do ciclo, estado exibido e testes com fakes. **Tamanho estimado:** Médio.
 
 ## Roadmap aprovado
 
@@ -43,7 +43,7 @@ Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
 - [x] 2.1 Instância única sob demanda + protocolo IPC local: attach/controle, `status` não inicia instância, `shutdown`, saída quando ociosa sem UIs
 - [x] 2.2 CLI de ciclo no modo normal: `start` (tarefa, overrides, `--no-suspend`), `pause`, `resume`, `cancel` e erros de estado/sessão ativa
 - [x] 2.3 Consulta e configuração pela CLI: `status [--json]`, `stats [--json]`, `config show/set/reset [--json]`, saída legível, token só por prompt/stdin e mudanças valendo na próxima sessão
-- [ ] 2.4 Som curto embutido no binário: reprodução Linux/Windows, falha não bloqueia, gancho de fallback BEL para TUI e abstração testável
+- [x] 2.4 Som curto embutido no binário: reprodução Linux/Windows, falha não bloqueia, gancho de fallback BEL para TUI e abstração testável
 - [ ] 2.5 Ciclo completo sem suspensão: fim do trabalho com 1 som e contagem/estatística, pausa curta/longa por contagem com 3 sons ao fim, “pausa concluída” e testes com relógio/som falsos
 
 ### Marco 3 — Pausa forçada
@@ -78,6 +78,7 @@ Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
 - Slices que excederem ~300 linhas ou tocarem subsistemas demais serão subdivididos ao serem detalhados como próximo slice.
 - Dependências novas (bandeja, áudio, IPC nativo etc.) exigem aprovação prévia antes de adicionar.
 - Suspensão real, despertar e instalação em hardware ficam para smoke test manual do usuário; desenvolvimento e testes usam fakes.
+- Reprodução de áudio real no Linux/Windows está implementada mas não verificada em hardware neste ambiente; smoke test manual fica pendente.
 - `Cargo.lock` permanece não versionado; se a reprodução de builds exigir, versionar e usar `--locked` em slice próprio.
 - Formato do arquivo de configuração: texto `chave = valor`, uma chave por linha, comentários com `#`; chaves ausentes usam o padrão. No Windows a restrição do arquivo de configuração usa a ACL herdada de `%APPDATA%` (o perfil do usuário), sem API nativa adicional; em Unix o arquivo fica com modo 0600.
 - Override `--break` da sessão altera a pausa curta; a pausa longa continua vindo de `long_break` da configuração. `start` sem tarefa mantém a tarefa já definida no estado (que pode ter sido editada antes).

@@ -4,6 +4,7 @@ pub mod cycle;
 pub mod instance;
 pub mod ipc;
 pub mod json;
+pub mod sound;
 pub mod state;
 pub mod stats;
 pub mod storage;
