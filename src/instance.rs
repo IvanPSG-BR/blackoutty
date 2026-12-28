@@ -1,0 +1,586 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream, tcp::OwnedReadHalf};
+use tokio::sync::Mutex;
+
+use crate::clock::{Environment, SystemEnvironment};
+use crate::cycle::{Cycle, Event, Phase};
+use crate::ipc::{
+    Endpoint, Fields, IpcClient, IpcError, acquire_instance_lock, connect_endpoint,
+    default_instance_path, ensure_running_with_env, format_err, format_ok, generate_token,
+    parse_command, remove_endpoint_if_owned, write_endpoint,
+};
+use crate::state::{PersistedState, default_state_path};
+
+const IDLE_EXIT_DELAY: Duration = Duration::from_millis(300);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
+const TICK_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_LINE_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusSnapshot {
+    pub phase: Phase,
+    pub remaining_secs: Option<u64>,
+    pub task: Option<String>,
+    pub works_in_cycle: u32,
+    pub daily: u64,
+    pub total: u64,
+}
+
+pub fn phase_wire(phase: Phase) -> &'static str {
+    match phase {
+        Phase::Idle => "idle",
+        Phase::Working => "working",
+        Phase::Paused => "paused",
+        Phase::Break(crate::cycle::BreakKind::Short) => "break_short",
+        Phase::Break(crate::cycle::BreakKind::Long) => "break_long",
+        Phase::BreakCompleted(crate::cycle::BreakKind::Short) => "break_completed_short",
+        Phase::BreakCompleted(crate::cycle::BreakKind::Long) => "break_completed_long",
+    }
+}
+
+pub fn phase_from_wire(value: &str) -> Option<Phase> {
+    use crate::cycle::BreakKind;
+    match value {
+        "idle" => Some(Phase::Idle),
+        "working" => Some(Phase::Working),
+        "paused" => Some(Phase::Paused),
+        "break_short" => Some(Phase::Break(BreakKind::Short)),
+        "break_long" => Some(Phase::Break(BreakKind::Long)),
+        "break_completed_short" => Some(Phase::BreakCompleted(BreakKind::Short)),
+        "break_completed_long" => Some(Phase::BreakCompleted(BreakKind::Long)),
+        _ => None,
+    }
+}
+
+impl StatusSnapshot {
+    fn to_fields(&self) -> Fields {
+        vec![
+            ("phase".to_string(), phase_wire(self.phase).to_string()),
+            (
+                "remaining_secs".to_string(),
+                self.remaining_secs
+                    .map(|value| value.to_string())
+                    .unwrap_or_default(),
+            ),
+            ("task".to_string(), self.task.clone().unwrap_or_default()),
+            ("cycle".to_string(), self.works_in_cycle.to_string()),
+            ("daily".to_string(), self.daily.to_string()),
+            ("total".to_string(), self.total.to_string()),
+        ]
+    }
+
+    fn from_fields(fields: &Fields) -> Result<Self, IpcError> {
+        let field = |key: &str| -> Result<Option<String>, IpcError> {
+            let mut found = None;
+            for (name, value) in fields {
+                if name == key {
+                    if found.is_some() {
+                        return Err(IpcError::Protocol(format!("campo duplicado: {key}")));
+                    }
+                    found = Some(value.clone());
+                }
+            }
+            Ok(found)
+        };
+        let required = |key: &str| -> Result<String, IpcError> {
+            field(key)?.ok_or_else(|| IpcError::Protocol(format!("campo ausente: {key}")))
+        };
+        let phase_value = required("phase")?;
+        let phase = phase_from_wire(&phase_value)
+            .ok_or_else(|| IpcError::Protocol(format!("fase desconhecida: {phase_value}")))?;
+        let remaining_secs = match required("remaining_secs")? {
+            value if value.is_empty() => None,
+            value => Some(
+                value
+                    .parse::<u64>()
+                    .map_err(|_| IpcError::Protocol(format!("restante inválido: {value}")))?,
+            ),
+        };
+        let task_raw = required("task")?;
+        let task = if task_raw.is_empty() {
+            None
+        } else {
+            Some(task_raw)
+        };
+        let works_in_cycle = required("cycle")?
+            .parse::<u32>()
+            .map_err(|_| IpcError::Protocol("ciclo inválido".into()))?;
+        let daily = required("daily")?
+            .parse::<u64>()
+            .map_err(|_| IpcError::Protocol("diário inválido".into()))?;
+        let total = required("total")?
+            .parse::<u64>()
+            .map_err(|_| IpcError::Protocol("total inválido".into()))?;
+        Ok(Self {
+            phase,
+            remaining_secs,
+            task,
+            works_in_cycle,
+            daily,
+            total,
+        })
+    }
+}
+
+pub struct InstanceClient {
+    inner: IpcClient,
+}
+
+impl InstanceClient {
+    pub fn connect(instance_path: &Path) -> Result<Option<Self>, IpcError> {
+        Ok(connect_endpoint(instance_path)?.map(|inner| Self { inner }))
+    }
+
+    pub fn connect_or_spawn(instance_path: &Path, executable: &Path) -> Result<Self, IpcError> {
+        Self::connect_or_spawn_with_env(instance_path, executable, &[])
+    }
+
+    pub fn connect_or_spawn_with_env(
+        instance_path: &Path,
+        executable: &Path,
+        envs: &[(&str, &str)],
+    ) -> Result<Self, IpcError> {
+        Ok(Self {
+            inner: ensure_running_with_env(instance_path, executable, envs)?,
+        })
+    }
+
+    pub fn status(&mut self) -> Result<StatusSnapshot, IpcError> {
+        let fields = self.inner.request_ok("STATUS", &[])?;
+        StatusSnapshot::from_fields(&fields)
+    }
+
+    pub fn attach(&mut self) -> Result<(), IpcError> {
+        self.inner.request_ok("ATTACH", &[])?;
+        Ok(())
+    }
+
+    pub fn detach(&mut self) -> Result<(), IpcError> {
+        self.inner.request_ok("DETACH", &[])?;
+        Ok(())
+    }
+
+    pub fn shutdown(&mut self) -> Result<(), IpcError> {
+        self.inner.request_ok("SHUTDOWN", &[])?;
+        Ok(())
+    }
+}
+
+struct ServiceState<E: Environment> {
+    env: E,
+    cycle: Cycle,
+    state_path: PathBuf,
+    attached: usize,
+    connections: usize,
+    shutdown: bool,
+}
+
+impl<E: Environment> ServiceState<E> {
+    fn tick(&mut self) -> Vec<Event> {
+        self.cycle.tick(&self.env)
+    }
+
+    fn persist(&self) {
+        let _ = PersistedState::from_cycle(&self.cycle).save(&self.state_path);
+    }
+
+    fn snapshot(&self) -> StatusSnapshot {
+        StatusSnapshot {
+            phase: self.cycle.phase(),
+            remaining_secs: self
+                .cycle
+                .remaining(&self.env)
+                .map(|duration| duration.as_secs()),
+            task: self.cycle.task().map(str::to_string),
+            works_in_cycle: self.cycle.works_in_cycle(),
+            daily: self.cycle.stats().daily_for(self.env.today()),
+            total: self.cycle.stats().total(),
+        }
+    }
+}
+
+fn phase_keeps_alive(phase: Phase) -> bool {
+    matches!(phase, Phase::Working | Phase::Paused | Phase::Break(_))
+}
+
+pub async fn serve_instance() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let state_path = default_state_path()?;
+    let instance_path = default_instance_path()?;
+    let directory = instance_path
+        .parent()
+        .ok_or("caminho de instância sem diretório")?
+        .to_path_buf();
+    let Some(lock) = acquire_instance_lock(&directory)? else {
+        return Ok(());
+    };
+
+    let env = SystemEnvironment;
+    let today = env.today();
+    let persisted = PersistedState::load(&state_path, today)?;
+    let cycle = persisted.into_cycle(today);
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let token = generate_token();
+    let endpoint = Endpoint {
+        port,
+        token: token.clone(),
+        pid: std::process::id(),
+    };
+    write_endpoint(&instance_path, &endpoint)?;
+
+    let state = Arc::new(Mutex::new(ServiceState::<SystemEnvironment> {
+        env,
+        cycle,
+        state_path,
+        attached: 0,
+        connections: 0,
+        shutdown: false,
+    }));
+    let had_client = Arc::new(AtomicBool::new(false));
+    let started = Instant::now();
+    let mut idle_since: Option<Instant> = None;
+    let mut ticker = tokio::time::interval(TICK_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        tokio::select! {
+            _ = ticker.tick() => {}
+            accepted = listener.accept() => {
+                if let Ok((stream, _)) = accepted {
+                    state.lock().await.connections += 1;
+                    let connection_state = Arc::clone(&state);
+                    let cleanup_state = Arc::clone(&state);
+                    let token = token.clone();
+                    let had_client = Arc::clone(&had_client);
+                    tokio::spawn(async move {
+                        handle_connection(stream, token, connection_state, had_client).await;
+                        let mut service = cleanup_state.lock().await;
+                        service.connections = service.connections.saturating_sub(1);
+                    });
+                }
+            }
+        }
+
+        let (shutdown, active, attached, connections) = {
+            let mut service = state.lock().await;
+            let events = service.tick();
+            if !events.is_empty() {
+                service.persist();
+            }
+            (
+                service.shutdown,
+                phase_keeps_alive(service.cycle.phase()),
+                service.attached,
+                service.connections,
+            )
+        };
+        if shutdown {
+            break;
+        }
+        if !had_client.load(Ordering::Relaxed) {
+            if started.elapsed() >= STARTUP_TIMEOUT {
+                break;
+            }
+        } else if !active && attached == 0 && connections == 0 {
+            let since = *idle_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= IDLE_EXIT_DELAY {
+                break;
+            }
+        } else {
+            idle_since = None;
+        }
+    }
+
+    remove_endpoint_if_owned(&instance_path, &token);
+    drop(lock);
+    Ok(())
+}
+
+async fn read_limited_line(
+    reader: &mut BufReader<OwnedReadHalf>,
+) -> std::io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if bytes.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(position) = available.iter().position(|&byte| byte == b'\n') {
+            if bytes.len() + position > MAX_LINE_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "linha longa demais",
+                ));
+            }
+            bytes.extend_from_slice(&available[..position]);
+            reader.consume(position + 1);
+            break;
+        }
+        let length = available.len();
+        if bytes.len() + length > MAX_LINE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "linha longa demais",
+            ));
+        }
+        bytes.extend_from_slice(available);
+        reader.consume(length);
+    }
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, "UTF-8 inválido"))
+}
+
+async fn handle_connection(
+    stream: TcpStream,
+    token: String,
+    state: Arc<Mutex<ServiceState<SystemEnvironment>>>,
+    had_client: Arc<AtomicBool>,
+) {
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader);
+
+    let Some(line) = read_limited_line(&mut reader).await.ok().flatten() else {
+        return;
+    };
+    let auth_ok = match parse_command(line.trim_end_matches(['\r', '\n'])) {
+        Ok((command, args)) => command == "HELLO" && args.len() == 1 && args[0] == token,
+        Err(_) => false,
+    };
+    if !auth_ok {
+        let _ = writer
+            .write_all(format_err("autenticação inválida").as_bytes())
+            .await;
+        let _ = writer.flush().await;
+        return;
+    }
+    had_client.store(true, Ordering::Relaxed);
+    if writer.write_all(b"OK\n").await.is_err() || writer.flush().await.is_err() {
+        return;
+    }
+
+    let mut attached = false;
+    loop {
+        let line = match read_limited_line(&mut reader).await {
+            Ok(Some(line)) => line,
+            Ok(None) | Err(_) => break,
+        };
+        let (command, args) = match parse_command(line.trim_end_matches(['\r', '\n'])) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                if writer
+                    .write_all(format_err(&error.to_string()).as_bytes())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                let _ = writer.flush().await;
+                continue;
+            }
+        };
+        let mut stop = false;
+        let response = match command.as_str() {
+            "STATUS" if args.is_empty() => {
+                let mut service = state.lock().await;
+                let events = service.tick();
+                if !events.is_empty() {
+                    service.persist();
+                }
+                let fields = service.snapshot().to_fields();
+                let formatted = fields
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.clone()))
+                    .collect::<Vec<_>>();
+                format_ok(&formatted)
+            }
+            "ATTACH" if args.is_empty() => {
+                if !attached {
+                    state.lock().await.attached += 1;
+                    attached = true;
+                }
+                "OK\n".to_string()
+            }
+            "DETACH" if args.is_empty() => {
+                if attached {
+                    let mut service = state.lock().await;
+                    service.attached = service.attached.saturating_sub(1);
+                    attached = false;
+                }
+                "OK\n".to_string()
+            }
+            "SHUTDOWN" if args.is_empty() => {
+                stop = true;
+                "OK\n".to_string()
+            }
+            _ => format_err("comando desconhecido"),
+        };
+        if writer.write_all(response.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+            stop = true;
+        }
+        if stop {
+            if command == "SHUTDOWN" {
+                state.lock().await.shutdown = true;
+            }
+            break;
+        }
+    }
+
+    if attached {
+        let mut service = state.lock().await;
+        service.attached = service.attached.saturating_sub(1);
+    }
+}
+
+pub fn format_status(snapshot: &StatusSnapshot) -> String {
+    let mut lines = vec![format!("fase: {}", phase_wire(snapshot.phase))];
+    if let Some(secs) = snapshot.remaining_secs {
+        lines.push(format!("restante: {:02}:{:02}", secs / 60, secs % 60));
+    }
+    if let Some(task) = &snapshot.task {
+        lines.push(format!("tarefa: {task}"));
+    }
+    lines.push(format!("ciclo: {}", snapshot.works_in_cycle));
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::LocalDate;
+    use crate::clock::testing::FakeEnvironment;
+    use crate::config::Config;
+    use crate::cycle::{BreakKind, StartOptions};
+    use crate::ipc;
+    use crate::ipc::Response;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn phase_wire_roundtrip() {
+        let phases = [
+            Phase::Idle,
+            Phase::Working,
+            Phase::Paused,
+            Phase::Break(BreakKind::Short),
+            Phase::Break(BreakKind::Long),
+            Phase::BreakCompleted(BreakKind::Short),
+            Phase::BreakCompleted(BreakKind::Long),
+        ];
+        for phase in phases {
+            let wire = phase_wire(phase);
+            assert_eq!(phase_from_wire(wire), Some(phase));
+        }
+        assert_eq!(phase_from_wire("desconhecida"), None);
+    }
+
+    #[test]
+    fn status_snapshot_fields_roundtrip() {
+        let snapshot = StatusSnapshot {
+            phase: Phase::Paused,
+            remaining_secs: Some(125),
+            task: Some("escrever\ttestes".to_string()),
+            works_in_cycle: 2,
+            daily: 3,
+            total: 9,
+        };
+        let fields = snapshot.to_fields();
+        assert_eq!(StatusSnapshot::from_fields(&fields).unwrap(), snapshot);
+        let cloneless = StatusSnapshot {
+            phase: Phase::Idle,
+            remaining_secs: None,
+            task: None,
+            works_in_cycle: 0,
+            daily: 0,
+            total: 0,
+        };
+        assert_eq!(
+            StatusSnapshot::from_fields(&cloneless.to_fields()).unwrap(),
+            cloneless
+        );
+    }
+
+    #[test]
+    fn active_phases_keep_instance_alive() {
+        assert!(!phase_keeps_alive(Phase::Idle));
+        assert!(!phase_keeps_alive(Phase::BreakCompleted(BreakKind::Short)));
+        assert!(phase_keeps_alive(Phase::Working));
+        assert!(phase_keeps_alive(Phase::Paused));
+        assert!(phase_keeps_alive(Phase::Break(BreakKind::Short)));
+    }
+
+    #[test]
+    fn status_format_includes_phase_and_timer() {
+        let text = format_status(&StatusSnapshot {
+            phase: Phase::Working,
+            remaining_secs: Some(65),
+            task: Some("tarefa".to_string()),
+            works_in_cycle: 1,
+            daily: 1,
+            total: 4,
+        });
+        assert!(text.contains("fase: working"));
+        assert!(text.contains("restante: 01:05"));
+        assert!(text.contains("tarefa: tarefa"));
+        assert!(text.contains("ciclo: 1"));
+    }
+
+    #[test]
+    fn response_errors_surface_as_protocol() {
+        let response = ipc::parse_response("ERR\tfalhou").unwrap();
+        assert_eq!(response, Response::Err("falhou".to_string()));
+    }
+
+    #[test]
+    fn tick_persists_work_event_to_state_file() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let config = Config {
+            work_minutes: 1,
+            break_minutes: 1,
+            long_break_minutes: 0,
+            long_break_every: 4,
+            sound: true,
+            sp_token: None,
+        };
+        let mut cycle = Cycle::new(day);
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        env.advance(Duration::from_secs(60));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "blackoutty-instance-tick-{}-{nanos}",
+            std::process::id()
+        ));
+        let state_path = dir.join("blackoutty").join("state");
+        let mut state = ServiceState {
+            env,
+            cycle,
+            state_path: state_path.clone(),
+            attached: 0,
+            connections: 0,
+            shutdown: false,
+        };
+        let events = state.tick();
+        assert_eq!(events, vec![Event::WorkFinished]);
+        state.persist();
+
+        let loaded = PersistedState::load(&state_path, day).unwrap();
+        assert_eq!(loaded.daily, 1);
+        assert_eq!(loaded.total, 1);
+        assert_eq!(loaded.works_in_cycle, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

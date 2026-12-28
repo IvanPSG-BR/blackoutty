@@ -2,14 +2,29 @@
 
 ## Estado atual
 
-- Marco atual: Marco 1 — concluído; PR aberto aguardando revisão/merge do usuário
-- Status: aguardando revisão/merge do PR do Marco 1; Marco 2 não iniciado
-- Último slice revisado: 1.3 — persistência de estatísticas e progresso do ciclo
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; 29 testes passam e gate limpo.
+- Marco atual: Marco 2 — em andamento (branch `feature/marco-2`)
+- Status: Marco 1 concluído e integrado; slice 2.1 concluído; slice 2.2 em andamento
+- Último slice revisado: 2.1 — instância única sob demanda e protocolo IPC local
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; 40 testes unitários e 5 de integração passam e gate limpo.
 
 ## Próximo slice
 
-Marco 1 concluído. Após o merge do PR do Marco 1, detalhar o slice 2.1 — instância única sob demanda e protocolo IPC local.
+### Slice 2.2 — CLI de ciclo no modo normal
+
+**Objetivo:** permitir controlar o ciclo normal pela CLI, iniciando ou anexando à instância sob demanda, com overrides de sessão, tarefa, `--no-suspend` e erros claros para comandos inválidos no estado atual.
+
+**Critério de aceite:**
+- [ ] `start [--task <nome>] [--work <min>] [--break <min>] [--no-suspend]` inicia sessão com overrides apenas daquela sessão e tarefa aplicada.
+- [ ] `start` sem tarefa mantém a tarefa vigente; configuração alterada no arquivo vale para o próximo `start` sem reiniciar a instância.
+- [ ] `pause`, `resume` e `cancel` controlam a sessão pela instância, sem encerrar a instância em `cancel`.
+- [ ] `start` com sessão ativa, pausa/resumo/cancelamento em estado inválido e argumentos inválidos retornam erro legível e código diferente de zero.
+- [ ] Overrides e `--no-suspend` não persistidos na configuração; próximo `start` sem flag volta ao padrão.
+
+**Verificação:**
+- [ ] Testes de integração com binário e diretórios temporários cobrindo ciclo completo, erros e retomada de tarefa.
+- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`.
+
+**Dependências:** slice 2.1. **Escopo provável:** protocolo/serviço de comandos de ciclo, opções de sessão e CLI. **Tamanho estimado:** Médio.
 
 ## Roadmap aprovado
 
@@ -25,7 +40,7 @@ Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
 - [x] 1.3 Persistência de estatísticas e progresso do ciclo: total diário com virada de data, acumulado, retenção/restauração e reset após pausa longa
 
 ### Marco 2 — Instância compartilhada e CLI do modo normal
-- [ ] 2.1 Instância única sob demanda + protocolo IPC local: attach/controle, `status` não inicia instância, `shutdown`, saída quando ociosa sem UIs
+- [x] 2.1 Instância única sob demanda + protocolo IPC local: attach/controle, `status` não inicia instância, `shutdown`, saída quando ociosa sem UIs
 - [ ] 2.2 CLI de ciclo no modo normal: `start` (tarefa, overrides, `--no-suspend`), `pause`, `resume`, `cancel` e erros de estado/sessão ativa
 - [ ] 2.3 Consulta e configuração pela CLI: `status [--json]`, `stats [--json]`, `config show/set/reset [--json]`, saída legível, token só por prompt/stdin e mudanças valendo na próxima sessão
 - [ ] 2.4 Som curto embutido no binário: reprodução Linux/Windows, falha não bloqueia, gancho de fallback BEL para TUI e abstração testável

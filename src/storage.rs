@@ -42,7 +42,7 @@ pub(crate) fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     result
 }
 
-fn create_private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         let mut builder = fs::DirBuilder::new();
