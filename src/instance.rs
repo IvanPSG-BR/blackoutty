@@ -15,6 +15,7 @@ use crate::ipc::{
     default_instance_path, ensure_running_with_env, format_err, format_ok, generate_token,
     parse_command, remove_endpoint_if_owned, write_endpoint,
 };
+use crate::sound::{SoundPlayer, SystemSound};
 use crate::state::{PersistedState, default_state_path};
 
 const IDLE_EXIT_DELAY: Duration = Duration::from_millis(300);
@@ -240,6 +241,8 @@ struct ServiceState<E: Environment> {
     cycle: Cycle,
     config_path: PathBuf,
     state_path: PathBuf,
+    sound: Arc<dyn SoundPlayer>,
+    sound_enabled: bool,
     attached: usize,
     connections: usize,
     shutdown: bool,
@@ -247,14 +250,26 @@ struct ServiceState<E: Environment> {
 
 impl<E: Environment> ServiceState<E> {
     fn tick(&mut self) -> Vec<Event> {
-        self.cycle.tick(&self.env)
+        let events = self.cycle.tick(&self.env);
+        if self.sound_enabled {
+            for event in &events {
+                let count = match event {
+                    Event::WorkFinished => 1,
+                    Event::BreakFinished(_) => 3,
+                };
+                let _ = self.sound.play(count);
+            }
+        }
+        events
     }
 
     fn start(&mut self, options: StartOptions) -> Result<(), String> {
         let config = Config::load(&self.config_path).map_err(|error| error.to_string())?;
         self.cycle
             .start(&self.env, &config, options)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.sound_enabled = config.sound;
+        Ok(())
     }
 
     fn pause(&mut self) -> Result<(), String> {
@@ -363,6 +378,8 @@ pub async fn serve_instance() -> Result<(), Box<dyn std::error::Error + Send + S
         cycle,
         config_path,
         state_path,
+        sound: Arc::new(SystemSound),
+        sound_enabled: false,
         attached: 0,
         connections: 0,
         shutdown: false,
@@ -773,17 +790,22 @@ mod tests {
             std::process::id()
         ));
         let state_path = dir.join("blackoutty").join("state");
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
         let mut state = ServiceState {
             env,
             cycle,
             config_path: dir.join("blackoutty").join("config"),
             state_path: state_path.clone(),
+            sound,
+            sound_enabled: true,
             attached: 0,
             connections: 0,
             shutdown: false,
         };
         let events = state.tick();
         assert_eq!(events, vec![Event::WorkFinished]);
+        assert_eq!(fake.calls(), vec![1]);
         state.persist();
 
         let loaded = PersistedState::load(&state_path, day).unwrap();
@@ -791,5 +813,227 @@ mod tests {
         assert_eq!(loaded.total, 1);
         assert_eq!(loaded.works_in_cycle, 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    use crate::sound::SoundPlayer;
+    use crate::sound::testing::FakeSound;
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "blackoutty-instance-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(dir.join("blackoutty")).unwrap();
+        dir
+    }
+
+    fn write_config(dir: &Path, content: &str) {
+        fs::create_dir_all(dir.join("blackoutty")).unwrap();
+        fs::write(dir.join("blackoutty").join("config"), content).unwrap();
+    }
+
+    fn make_service(
+        env: FakeEnvironment,
+        cycle: Cycle,
+        dir: &Path,
+        sound: Arc<dyn SoundPlayer>,
+    ) -> ServiceState<FakeEnvironment> {
+        ServiceState {
+            env,
+            cycle,
+            config_path: dir.join("blackoutty").join("config"),
+            state_path: dir.join("blackoutty").join("state"),
+            sound,
+            sound_enabled: false,
+            attached: 0,
+            connections: 0,
+            shutdown: false,
+        }
+    }
+
+    #[test]
+    fn service_cycle_plays_notices_and_persists_counts_once() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("cycle-sound");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = true\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let mut state = make_service(env, Cycle::new(day), &dir, sound);
+
+        state.start(StartOptions::default()).unwrap();
+        state.cancel().unwrap();
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(30));
+        state.pause().unwrap();
+        state.resume().unwrap();
+        assert!(fake.calls().is_empty());
+
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = false\n",
+        );
+        state.env.advance(Duration::from_secs(30));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(state.cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(state.cycle.works_in_cycle(), 1);
+        assert_eq!(state.cycle.stats().daily(), 1);
+        assert_eq!(state.cycle.stats().total(), 1);
+        assert_eq!(fake.calls(), vec![1]);
+        state.persist();
+
+        assert_eq!(state.tick(), vec![]);
+        assert_eq!(fake.calls(), vec![1]);
+
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert_eq!(state.cycle.phase(), Phase::BreakCompleted(BreakKind::Short));
+        assert_eq!(state.cycle.works_in_cycle(), 1);
+        assert_eq!(fake.calls(), vec![1, 3]);
+        state.persist();
+        assert_eq!(state.tick(), vec![]);
+        assert_eq!(fake.calls(), vec![1, 3]);
+
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.phase, Phase::BreakCompleted(BreakKind::Short));
+        assert_eq!(snapshot.works_in_cycle, 1);
+        assert_eq!(snapshot.daily, 1);
+        assert_eq!(snapshot.total, 1);
+        let text = format_status(&snapshot);
+        assert!(text.contains("pausa concluída"));
+        assert!(text.contains("ciclo: 1"));
+        let json = format_status_json(&snapshot);
+        assert!(json.contains("\"phase\":\"break_completed_short\""));
+        assert!(json.contains("\"cycle\":1"));
+
+        let loaded = PersistedState::load(&state.state_path, day).unwrap();
+        assert_eq!(loaded.daily, 1);
+        assert_eq!(loaded.total, 1);
+        assert_eq!(loaded.works_in_cycle, 1);
+
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(state.cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(fake.calls(), vec![1, 3]);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_long_break_resets_cycle_only_after_completion() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("long-break");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 2\nlong_break_every = 2\nsound = true\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let mut state = make_service(env, Cycle::new(day), &dir, sound);
+
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(state.cycle.phase(), Phase::Break(BreakKind::Short));
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert_eq!(state.cycle.works_in_cycle(), 1);
+        assert_eq!(fake.calls(), vec![1, 3]);
+
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(state.cycle.phase(), Phase::Break(BreakKind::Long));
+        assert_eq!(state.cycle.works_in_cycle(), 2);
+        assert_eq!(state.cycle.stats().total(), 2);
+        assert_eq!(fake.calls(), vec![1, 3, 1]);
+
+        state.env.advance(Duration::from_secs(120));
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Long)]);
+        assert_eq!(state.cycle.phase(), Phase::BreakCompleted(BreakKind::Long));
+        assert_eq!(state.cycle.works_in_cycle(), 0);
+        assert_eq!(state.cycle.stats().total(), 2);
+        assert_eq!(fake.calls(), vec![1, 3, 1, 3]);
+        state.persist();
+
+        let loaded = PersistedState::load(&state.state_path, day).unwrap();
+        assert_eq!(loaded.daily, 2);
+        assert_eq!(loaded.total, 2);
+        assert_eq!(loaded.works_in_cycle, 0);
+
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_silent_config_and_sound_failure_keep_flow_and_state() {
+        let day = LocalDate::new(2026, 12, 28);
+
+        let silent_env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let silent_dir = temp_root("silent");
+        write_config(
+            &silent_dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = false\n",
+        );
+        let silent_fake = Arc::new(FakeSound::new());
+        let silent_sound: Arc<dyn SoundPlayer> = silent_fake.clone();
+        let mut silent = make_service(silent_env, Cycle::new(day), &silent_dir, silent_sound);
+        silent.start(StartOptions::default()).unwrap();
+        silent.env.advance(Duration::from_secs(60));
+        silent.tick();
+        silent.env.advance(Duration::from_secs(60));
+        silent.tick();
+        assert_eq!(
+            silent.cycle.phase(),
+            Phase::BreakCompleted(BreakKind::Short)
+        );
+        assert!(silent_fake.calls().is_empty());
+        silent.persist();
+        let loaded = PersistedState::load(&silent.state_path, day).unwrap();
+        assert_eq!(loaded.daily, 1);
+        assert_eq!(loaded.total, 1);
+        assert_eq!(loaded.works_in_cycle, 1);
+        fs::remove_dir_all(silent_dir).unwrap();
+
+        let failing_env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let failing_dir = temp_root("failing-sound");
+        write_config(
+            &failing_dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = true\n",
+        );
+        let failing_fake = Arc::new(FakeSound::failing());
+        let failing_sound: Arc<dyn SoundPlayer> = failing_fake.clone();
+        let mut failing = make_service(failing_env, Cycle::new(day), &failing_dir, failing_sound);
+        failing.start(StartOptions::default()).unwrap();
+        failing.env.advance(Duration::from_secs(60));
+        assert_eq!(failing.tick(), vec![Event::WorkFinished]);
+        failing.env.advance(Duration::from_secs(60));
+        assert_eq!(failing.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert_eq!(
+            failing.cycle.phase(),
+            Phase::BreakCompleted(BreakKind::Short)
+        );
+        assert_eq!(failing.cycle.works_in_cycle(), 1);
+        assert_eq!(failing.cycle.stats().total(), 1);
+        assert_eq!(failing_fake.calls(), vec![1, 3]);
+        failing.persist();
+        let snapshot = failing.snapshot();
+        assert_eq!(snapshot.phase, Phase::BreakCompleted(BreakKind::Short));
+        assert_eq!(snapshot.works_in_cycle, 1);
+        assert_eq!(snapshot.daily, 1);
+        assert_eq!(snapshot.total, 1);
+        let loaded = PersistedState::load(&failing.state_path, day).unwrap();
+        assert_eq!(loaded.daily, 1);
+        assert_eq!(loaded.total, 1);
+        assert_eq!(loaded.works_in_cycle, 1);
+        fs::remove_dir_all(failing_dir).unwrap();
     }
 }

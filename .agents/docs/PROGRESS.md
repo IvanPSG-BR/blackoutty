@@ -2,33 +2,18 @@
 
 ## Estado atual
 
-- Marco atual: Marco 2 — em andamento (branch `feature/marco-2`)
-- Status: Marco 1 concluído e integrado; slices 2.1 a 2.4 concluídos; slice 2.5 em andamento
-- Último slice revisado: 2.4 — som curto embutido no binário
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; 48 testes unitários e 12 de integração passam e gate limpo.
+- Marco atual: Marco 2 concluído aguardando PR (branch `feature/marco-2`)
+- Status: Marcos 0 e 1 concluídos; Marco 2 concluído aguardando PR; demais marcos pendentes
+- Último slice revisado: 2.5 — ciclo completo sem suspensão
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; 51 testes unitários e 12 de integração passam e gate limpo.
 
-## Próximo slice
+## Próximo passo
 
-### Slice 2.5 — Ciclo completo sem suspensão
-
-**Objetivo:** fechar o ciclo normal na instância: fim do trabalho toca 1 som e conta/estatística; fim da pausa curta/longa por contagem toca 3 sons e entra em “pausa concluída”, com sons falhando sem bloquear o fluxo e testes usando relógio e som falsos.
-
-**Critério de aceite:**
-- [ ] Ao terminar o trabalho, a fase entra em pausa curta/longa pela contagem, toca 1 som e registra contagem/estatística uma única vez.
-- [ ] Ao terminar a pausa por contagem, a instância exibe “pausa concluída”, toca 3 sons e não reinicia o ciclo nem a contagem automaticamente.
-- [ ] `sound = false` desliga os sons; falha de reprodução não altera a fase, a contagem nem persiste corrupção.
-- [ ] `status`/`status --json` refletem a pausa concluída e a contagem atualizada.
-- [ ] Testes de integração/unitários com relógio falso e som falso cobrem trabalho→pausa→pausa concluída, pausa longa, silêncio e falha de som.
-
-**Verificação:**
-- [ ] `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`.
-- [ ] Testes de integração do binário ou do serviço com ambiente falso e persistência em diretório temporário.
-
-**Dependências:** slices 2.1, 2.3 e 2.4. **Escopo provável:** integração de som/persistência no serviço do ciclo, estado exibido e testes com fakes. **Tamanho estimado:** Médio.
+Abrir o PR do Marco 2 e aguardar revisão/merge; o próximo slice será detalhado apenas após o merge ou autorização explícita.
 
 ## Roadmap aprovado
 
-Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
+Status: Marcos 0 e 1 concluídos; Marco 2 concluído aguardando PR; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
@@ -44,7 +29,7 @@ Status: Marcos 0 e 1 concluídos aguardando PR; demais marcos pendentes.
 - [x] 2.2 CLI de ciclo no modo normal: `start` (tarefa, overrides, `--no-suspend`), `pause`, `resume`, `cancel` e erros de estado/sessão ativa
 - [x] 2.3 Consulta e configuração pela CLI: `status [--json]`, `stats [--json]`, `config show/set/reset [--json]`, saída legível, token só por prompt/stdin e mudanças valendo na próxima sessão
 - [x] 2.4 Som curto embutido no binário: reprodução Linux/Windows, falha não bloqueia, gancho de fallback BEL para TUI e abstração testável
-- [ ] 2.5 Ciclo completo sem suspensão: fim do trabalho com 1 som e contagem/estatística, pausa curta/longa por contagem com 3 sons ao fim, “pausa concluída” e testes com relógio/som falsos
+- [x] 2.5 Ciclo completo sem suspensão: fim do trabalho com 1 som e contagem/estatística, pausa curta/longa por contagem com 3 sons ao fim, “pausa concluída” e testes com relógio/som falsos
 
 ### Marco 3 — Pausa forçada
 - [ ] 3.1 Regras de suspensão na máquina de estados: programar despertar, suspender, falhar para contagem com erro visível, despertar manual antecipado sem re-suspender e sem 3 sons
