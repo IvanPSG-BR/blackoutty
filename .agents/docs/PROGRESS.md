@@ -2,39 +2,22 @@
 
 ## Estado atual
 
-- Marco atual: aguardando aprovação do roadmap inicial
-- Status: roadmap inicial proposto
-- Último slice revisado: nenhum
+- Marco atual: Marco 0 — concluído; PR aberto aguardando revisão/merge do usuário
+- Status: Marco 1 não iniciado
+- Último slice revisado: 0.2 — CI multiplataforma
+- Concluído: baseline Rust compila, passa no gate local e a TUI abre/encerra por `Q`/`Ctrl+C`; CI valida Linux/Windows com fmt/clippy/test, verifica build aarch64 Linux e não usa macOS.
 
 ## Próximo slice
 
-### Slice 0.1 — Baseline Rust compilável
-
-**Objetivo:** Fechar o estado atual em uma branch de baseline que compila e passa no gate local, preservando a migração Rust, os artefatos do método, a configuração do OpenCode e as skills restauradas/adaptadas, sem iniciar funcionalidades do app.
-
-**Critério de aceite:**
-- [ ] Branch criada a partir de `main` preservando o working tree atual; `main` permanece intocada.
-- [ ] O binário compila e o esqueleto TUI atual abre e encerra com `Q`/`Ctrl+C` sem erro.
-- [ ] Migração Rust, docs do método, configuração `.opencode` e skills ficam no mesmo commit de baseline, sem outras alterações de comportamento.
-- [ ] Gate local passa e o slice é revisado antes do PR.
-
-**Verificação:**
-- [ ] `cargo fmt --all -- --check`
-- [ ] `cargo clippy --all-targets -- -D warnings`
-- [ ] `cargo test --all-targets`
-- [ ] Execução manual do binário: abrir, confirmar tela inicial e encerrar por `Q`/`Ctrl+C`.
-
-**Dependências:** Nenhuma
-**Escopo provável:** Organização mínima do binário Rust e documentação de estado; sem CI e sem funcionalidades novas.
-**Tamanho estimado:** Pequeno
+Marco 1 não iniciado. Após o merge do PR do Marco 0, detalhar o slice 1.1 — configuração única no diretório padrão do SO.
 
 ## Roadmap aprovado
 
-Status: aguardando aprovação do usuário.
+Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
-- [ ] 0.1 Baseline Rust compilável (próximo slice)
-- [ ] 0.2 CI multiplataforma: Linux + Windows com fmt/clippy/test e check de build aarch64 Linux; remover macOS
+- [x] 0.1 Baseline Rust compilável
+- [x] 0.2 CI multiplataforma: Linux + Windows com fmt/clippy/test e check de build aarch64 Linux; remover macOS
 
 ### Marco 1 — Núcleo, configuração e persistência
 - [ ] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
@@ -80,6 +63,7 @@ Status: aguardando aprovação do usuário.
 - Slices que excederem ~300 linhas ou tocarem subsistemas demais serão subdivididos ao serem detalhados como próximo slice.
 - Dependências novas (bandeja, áudio, IPC nativo etc.) exigem aprovação prévia antes de adicionar.
 - Suspensão real, despertar e instalação em hardware ficam para smoke test manual do usuário; desenvolvimento e testes usam fakes.
+- `Cargo.lock` permanece não versionado; se a reprodução de builds exigir, versionar e usar `--locked` em slice próprio.
 
 ## Bloqueios
 
