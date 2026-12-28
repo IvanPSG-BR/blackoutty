@@ -3,30 +3,32 @@
 ## Estado atual
 
 - Marco atual: Marco 1 — em andamento
-- Status: slice 1.1 revisado; slice 1.2 não iniciado
-- Último slice revisado: 1.1 — configuração única no diretório padrão do SO
-- Concluído: configuração única com chaves/padrões, validação estrita, leitura/escrita atômica e arquivo restrito ao dono em Unix; 7 testes passam e gate limpo.
+- Status: slices 1.1 e 1.2 revisados; slice 1.3 não iniciado
+- Último slice revisado: 1.2 — relógio/ambiente e regras do ciclo em memória
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas com virada de data; 23 testes passam e gate limpo.
 
 ## Próximo slice
 
-### Slice 1.1 — Configuração única no diretório padrão do SO
+### Slice 1.2 — Relógio/ambiente e regras do ciclo em memória
 
-**Objetivo:** fornecer a configuração única do aplicativo com chaves e padrões da spec, validação, leitura/escrita em arquivo no diretório padrão do SO, persistência atômica e restrição de acesso ao arquivo que contém o token.
+**Objetivo:** abstrair relógio/data local e implementar em memória as regras do ciclo normal e da pausa longa: estados, `start`/`pause`/`resume`/`cancel`, tarefa, progresso do ciclo e estatísticas diária/acumulada com virada de data.
 
 **Critério de aceite:**
-- [x] Chaves `work`, `break`, `long_break`, `long_break_every`, `sound` e `sp_token` com os padrões da spec.
-- [x] Valores inválidos, chaves desconhecidas e linhas malformadas são rejeitados com erro claro.
-- [x] Arquivo ausente carrega os padrões; salvar cria o diretório e o arquivo e uma falha não corrompe o arquivo anterior.
-- [x] Em Unix o arquivo é restrito ao dono; no Windows a restrição fica registrada como hipótese.
-- [x] Testes cobrem padrões, round-trip, validação, escrita atômica e permissões.
+- [x] Ambiente abstrato fornece instante atual e data local, com implementação do sistema e relógio falso nos testes.
+- [x] `start` respeita configuração e overrides apenas da sessão, rejeita sessão ativa e iniciar a partir de pausa concluída funciona.
+- [x] `pause`, `resume` e `cancel` preservam a spec: pausa guarda tempo restante, retomada continua dele e cancelamento não conta trabalho.
+- [x] Tarefa pode ser definida no `start` e editada apenas em ocioso, pausado ou pausa concluída.
+- [x] Fim do trabalho conta nas estatísticas, avança o ciclo e inicia pausa curta ou longa; pausa longa só ocorre com `long_break > 0` a cada `long_break_every` trabalhos concluídos e zera o progresso ao concluir.
+- [x] Estatística diária zera na virada de data; acumulada nunca zera.
+- [x] Testes cobrem transições, erros de estado, overrides, pausa longa, virada de data e tarefa.
 
 **Verificação:**
-- [x] Testes: `cargo test --all-targets` — 7 testes passam.
+- [x] Testes: `cargo test --all-targets` — 23 testes passam.
 - [x] Build/lint: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings` — sem avisos.
 
-**Dependências:** Nenhuma
+**Dependências:** 1.1
 
-**Escopo provável:** módulo de configuração e armazenamento atômico, sem CLI/TUI.
+**Escopo provável:** relógio/ambiente, estatísticas e máquina de estados do ciclo, sem som, suspensão, CLI, TUI ou persistência.
 
 **Tamanho estimado:** Médio
 
@@ -40,7 +42,7 @@ Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 
 ### Marco 1 — Núcleo, configuração e persistência
 - [x] 1.1 Configuração única no diretório padrão do SO: chaves/padrões, validação, persistência atômica e token com restrição de acesso
-- [ ] 1.2 Relógio/ambiente abstratos + regras do ciclo normal e da pausa longa em memória (estados, start/pause/resume/cancel, tarefa, ciclo, estatísticas)
+- [x] 1.2 Relógio/ambiente abstratos + regras do ciclo normal e da pausa longa em memória (estados, start/pause/resume/cancel, tarefa, ciclo, estatísticas)
 - [ ] 1.3 Persistência de estatísticas e progresso do ciclo: total diário com virada de data, acumulado, retenção/restauração e reset após pausa longa
 
 ### Marco 2 — Instância compartilhada e CLI do modo normal
@@ -84,6 +86,7 @@ Status: Marco 0 concluído aguardando PR; demais marcos pendentes.
 - Suspensão real, despertar e instalação em hardware ficam para smoke test manual do usuário; desenvolvimento e testes usam fakes.
 - `Cargo.lock` permanece não versionado; se a reprodução de builds exigir, versionar e usar `--locked` em slice próprio.
 - Formato do arquivo de configuração: texto `chave = valor`, uma chave por linha, comentários com `#`; chaves ausentes usam o padrão. No Windows a restrição do arquivo de configuração usa a ACL herdada de `%APPDATA%` (o perfil do usuário), sem API nativa adicional; em Unix o arquivo fica com modo 0600.
+- Override `--break` da sessão altera a pausa curta; a pausa longa continua vindo de `long_break` da configuração. `start` sem tarefa mantém a tarefa já definida no estado (que pode ter sido editada antes).
 
 ## Bloqueios
 
