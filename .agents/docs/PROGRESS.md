@@ -2,18 +2,37 @@
 
 ## Estado atual
 
-- Marco atual: Marco 2 concluído com PR #10 aberto aguardando revisão/merge (branch `feature/marco-2`)
-- Status: Marcos 0 e 1 concluídos; Marco 2 concluído com PR #10 aberto; demais marcos pendentes
-- Último slice revisado: 2.5 — ciclo completo sem suspensão
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; 51 testes unitários e 12 de integração passam e gate limpo.
+- Marco atual: Marco 3 — Pausa forçada em andamento (branch `feature/marco-3`, a partir de `main` com PR #10 mesclado)
+- Status: Marcos 0, 1 e 2 concluídos; Marco 3 em andamento; demais marcos pendentes
+- Último slice revisado: 3.1 — regras de suspensão na máquina de estados
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; regras de suspensão no ciclo com prazo de despertar, falha para contagem com erro, despertar automático/antecipado sem re-suspensão e `--no-suspend`; 56 testes unitários e 12 de integração passam e gate limpo.
 
-## Próximo passo
+## Próximo slice
 
-Aguardar revisão/merge do PR #10 do Marco 2; o próximo slice será detalhado apenas após o merge ou autorização explícita.
+### Slice 3.2 — Backend Linux de suspensão com despertar
+
+**Objetivo:** implementar o backend Linux testável que diagnostica suporte/permissão de suspensão e alarme de despertar e programa o alarme antes de suspender.
+
+**Critério de aceite:**
+- [ ] Diagnóstico distingue suspensão indisponível, RTC/alarme indisponível e permissão insuficiente com mensagem visível.
+- [ ] Suspensão escolhe estado suportado (`mem` ou `freeze`), programa o alarme de despertar para o fim da pausa e limpa o alarme ao retornar ou falhar.
+- [ ] Testes usam somente diretório temporário como raiz de sysfs, sem tocar em `/sys` real, e cobrem sucesso, alarme programado e falhas de diagnóstico/escrita.
+- [ ] Smoke test manual de suspensão real fica registrado como pendente de hardware.
+
+**Verificação:**
+- [ ] Testes: `cargo test --all-targets`
+- [ ] Gate: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`
+- [ ] Checagem comportamental: arquivos temporários registram estado do teto de despertar e limpeza do alarme.
+
+**Dependências:** Slice 3.1
+
+**Escopo provável:** novo backend de suspensão com abstração testável e diagnósticos.
+
+**Tamanho estimado:** Médio
 
 ## Roadmap aprovado
 
-Status: Marcos 0 e 1 concluídos; Marco 2 concluído com PR #10 aberto; demais marcos pendentes.
+Status: Marcos 0, 1 e 2 concluídos; Marco 3 em andamento; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
@@ -32,7 +51,7 @@ Status: Marcos 0 e 1 concluídos; Marco 2 concluído com PR #10 aberto; demais m
 - [x] 2.5 Ciclo completo sem suspensão: fim do trabalho com 1 som e contagem/estatística, pausa curta/longa por contagem com 3 sons ao fim, “pausa concluída” e testes com relógio/som falsos
 
 ### Marco 3 — Pausa forçada
-- [ ] 3.1 Regras de suspensão na máquina de estados: programar despertar, suspender, falhar para contagem com erro visível, despertar manual antecipado sem re-suspender e sem 3 sons
+- [x] 3.1 Regras de suspensão na máquina de estados: programar despertar, suspender, falhar para contagem com erro visível, despertar manual antecipado sem re-suspender e sem 3 sons
 - [ ] 3.2 Backend Linux de suspensão com alarme de despertar + diagnóstico de suporte/permissão; smoke test manual registrado
 - [ ] 3.3 Backend Windows de suspensão com alarme de despertar + diagnóstico; cross-check de compilação e smoke test manual registrado
 - [ ] 3.4 Integração do fluxo de pausa forçada na CLI/instância: `--no-suspend`, fallback, relato de estado/erro de suspensão e sons 1/3 conforme o caso

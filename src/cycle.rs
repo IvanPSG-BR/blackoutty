@@ -59,7 +59,16 @@ impl fmt::Display for CycleError {
 
 impl std::error::Error for CycleError {}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BreakMode {
+    PendingSuspend,
+    Countdown {
+        error: Option<String>,
+        early_wake: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
     Idle,
     Working {
@@ -71,6 +80,7 @@ enum State {
     Break {
         kind: BreakKind,
         deadline: SystemTime,
+        mode: BreakMode,
     },
     BreakCompleted {
         kind: BreakKind,
@@ -123,7 +133,7 @@ impl Cycle {
         options: StartOptions,
     ) -> Result<(), CycleError> {
         if matches!(
-            self.state,
+            &self.state,
             State::Working { .. } | State::Paused { .. } | State::Break { .. }
         ) {
             return Err(CycleError::SessionActive);
@@ -163,7 +173,7 @@ impl Cycle {
     }
 
     pub fn pause(&mut self, env: &dyn Environment) -> Result<(), CycleError> {
-        let State::Working { deadline } = self.state else {
+        let State::Working { deadline } = &self.state else {
             return Err(CycleError::NotWorking);
         };
         let remaining = deadline.duration_since(env.now()).unwrap_or(Duration::ZERO);
@@ -172,9 +182,10 @@ impl Cycle {
     }
 
     pub fn resume(&mut self, env: &dyn Environment) -> Result<(), CycleError> {
-        let State::Paused { remaining } = self.state else {
+        let State::Paused { remaining } = &self.state else {
             return Err(CycleError::NotPaused);
         };
+        let remaining = *remaining;
         let deadline = env
             .now()
             .checked_add(remaining)
@@ -184,7 +195,7 @@ impl Cycle {
     }
 
     pub fn cancel(&mut self) -> Result<(), CycleError> {
-        if matches!(self.state, State::Idle) {
+        if matches!(&self.state, State::Idle) {
             return Err(CycleError::NotActive);
         }
         self.state = State::Idle;
@@ -193,7 +204,7 @@ impl Cycle {
     }
 
     pub fn edit_task(&mut self, task: Option<String>) -> Result<(), CycleError> {
-        if matches!(self.state, State::Working { .. } | State::Break { .. }) {
+        if matches!(&self.state, State::Working { .. } | State::Break { .. }) {
             return Err(CycleError::TaskNotEditable);
         }
         self.task = task;
@@ -204,8 +215,8 @@ impl Cycle {
         let now = env.now();
         let mut events = Vec::new();
 
-        match self.state {
-            State::Working { deadline } if now >= deadline => {
+        match &self.state {
+            State::Working { deadline } if now >= *deadline => {
                 let today = env.today();
                 self.stats.record(today);
                 self.works_in_cycle = self.works_in_cycle.saturating_add(1);
@@ -224,13 +235,23 @@ impl Cycle {
                         BreakKind::Long => session.long_break,
                     };
                     let break_deadline = now.checked_add(break_duration).unwrap_or(now);
+                    let mode = if session.no_suspend {
+                        BreakMode::Countdown {
+                            error: None,
+                            early_wake: false,
+                        }
+                    } else {
+                        BreakMode::PendingSuspend
+                    };
                     self.state = State::Break {
                         kind,
                         deadline: break_deadline,
+                        mode,
                     };
                 }
             }
-            State::Break { kind, deadline } if now >= deadline => {
+            State::Break { kind, deadline, .. } if now >= *deadline => {
+                let kind = *kind;
                 if kind == BreakKind::Long {
                     self.works_in_cycle = 0;
                 }
@@ -243,22 +264,87 @@ impl Cycle {
         events
     }
 
+    pub fn pending_suspend(&self) -> Option<SystemTime> {
+        match &self.state {
+            State::Break {
+                deadline,
+                mode: BreakMode::PendingSuspend,
+                ..
+            } => Some(*deadline),
+            _ => None,
+        }
+    }
+
+    pub fn suspend_returned(&mut self, env: &dyn Environment) -> bool {
+        let State::Break { deadline, mode, .. } = &mut self.state else {
+            return false;
+        };
+        if !matches!(mode, BreakMode::PendingSuspend) {
+            return false;
+        }
+        *mode = BreakMode::Countdown {
+            error: None,
+            early_wake: env.now() < *deadline,
+        };
+        true
+    }
+
+    pub fn suspend_failed(&mut self, message: impl Into<String>) -> bool {
+        let State::Break { mode, .. } = &mut self.state else {
+            return false;
+        };
+        if !matches!(mode, BreakMode::PendingSuspend) {
+            return false;
+        }
+        *mode = BreakMode::Countdown {
+            error: Some(message.into()),
+            early_wake: false,
+        };
+        true
+    }
+
+    pub fn break_error(&self) -> Option<&str> {
+        match &self.state {
+            State::Break {
+                mode:
+                    BreakMode::Countdown {
+                        error: Some(error), ..
+                    },
+                ..
+            } => Some(error),
+            _ => None,
+        }
+    }
+
+    pub fn woke_early(&self) -> bool {
+        matches!(
+            &self.state,
+            State::Break {
+                mode: BreakMode::Countdown {
+                    early_wake: true,
+                    ..
+                },
+                ..
+            }
+        )
+    }
+
     pub fn phase(&self) -> Phase {
-        match self.state {
+        match &self.state {
             State::Idle => Phase::Idle,
             State::Working { .. } => Phase::Working,
             State::Paused { .. } => Phase::Paused,
-            State::Break { kind, .. } => Phase::Break(kind),
-            State::BreakCompleted { kind } => Phase::BreakCompleted(kind),
+            State::Break { kind, .. } => Phase::Break(*kind),
+            State::BreakCompleted { kind } => Phase::BreakCompleted(*kind),
         }
     }
 
     pub fn remaining(&self, env: &dyn Environment) -> Option<Duration> {
-        match self.state {
+        match &self.state {
             State::Working { deadline } => {
                 Some(deadline.duration_since(env.now()).unwrap_or(Duration::ZERO))
             }
-            State::Paused { remaining } => Some(remaining),
+            State::Paused { remaining } => Some(*remaining),
             State::Break { deadline, .. } => {
                 Some(deadline.duration_since(env.now()).unwrap_or(Duration::ZERO))
             }
@@ -603,5 +689,154 @@ mod tests {
         assert_eq!(cycle.stats().date(), day_two);
         assert_eq!(cycle.stats().daily(), 1);
         assert_eq!(cycle.stats().total(), 2);
+    }
+
+    #[test]
+    fn work_finish_schedules_suspend_at_break_deadline() {
+        let config = config();
+        let (mut cycle, env) = setup();
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        env.advance(minutes(25));
+
+        assert_eq!(cycle.tick(&env), vec![Event::WorkFinished]);
+        assert_eq!(cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(cycle.pending_suspend(), Some(UNIX_EPOCH + minutes(30)));
+        assert_eq!(cycle.break_error(), None);
+        assert!(!cycle.woke_early());
+
+        env.advance(minutes(5));
+        assert!(cycle.suspend_returned(&env));
+        assert!(!cycle.woke_early());
+        assert_eq!(
+            cycle.tick(&env),
+            vec![Event::BreakFinished(BreakKind::Short)]
+        );
+        assert_eq!(cycle.phase(), Phase::BreakCompleted(BreakKind::Short));
+        assert_eq!(cycle.pending_suspend(), None);
+
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        env.advance(minutes(25));
+        assert_eq!(cycle.tick(&env), vec![Event::WorkFinished]);
+        assert_eq!(cycle.phase(), Phase::Break(BreakKind::Long));
+        assert_eq!(cycle.pending_suspend(), Some(env.now() + minutes(15)));
+        assert_eq!(cycle.remaining(&env), Some(minutes(15)));
+    }
+
+    #[test]
+    fn suspend_failure_falls_back_to_countdown_with_error_without_retry() {
+        let config = config();
+        let (mut cycle, env) = setup();
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        env.advance(minutes(25));
+        assert_eq!(cycle.tick(&env), vec![Event::WorkFinished]);
+        assert!(cycle.pending_suspend().is_some());
+
+        assert!(cycle.suspend_failed("sem permissão para suspender"));
+        assert_eq!(cycle.pending_suspend(), None);
+        assert_eq!(cycle.break_error(), Some("sem permissão para suspender"));
+        assert!(!cycle.woke_early());
+        assert_eq!(cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(cycle.remaining(&env), Some(minutes(5)));
+
+        env.advance(minutes(2));
+        assert_eq!(cycle.tick(&env), vec![]);
+        assert_eq!(cycle.break_error(), Some("sem permissão para suspender"));
+        assert!(!cycle.suspend_failed("outra falha"));
+        assert_eq!(cycle.break_error(), Some("sem permissão para suspender"));
+
+        env.advance(minutes(3));
+        assert_eq!(
+            cycle.tick(&env),
+            vec![Event::BreakFinished(BreakKind::Short)]
+        );
+        assert_eq!(cycle.phase(), Phase::BreakCompleted(BreakKind::Short));
+        assert_eq!(cycle.break_error(), None);
+        assert_eq!(cycle.pending_suspend(), None);
+    }
+
+    #[test]
+    fn suspend_return_before_deadline_marks_early_wake_without_resuspending() {
+        let config = config();
+        let (mut cycle, env) = setup();
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        env.advance(minutes(25));
+        assert_eq!(cycle.tick(&env), vec![Event::WorkFinished]);
+        env.advance(minutes(1));
+
+        assert!(cycle.suspend_returned(&env));
+        assert_eq!(cycle.pending_suspend(), None);
+        assert!(cycle.woke_early());
+        assert_eq!(cycle.break_error(), None);
+        assert_eq!(cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(cycle.remaining(&env), Some(minutes(4)));
+
+        assert!(!cycle.suspend_returned(&env));
+        env.advance(minutes(3));
+        assert_eq!(cycle.tick(&env), vec![]);
+        assert_eq!(cycle.remaining(&env), Some(minutes(1)));
+
+        env.advance(minutes(1));
+        assert_eq!(
+            cycle.tick(&env),
+            vec![Event::BreakFinished(BreakKind::Short)]
+        );
+        assert_eq!(cycle.phase(), Phase::BreakCompleted(BreakKind::Short));
+        assert!(!cycle.woke_early());
+    }
+
+    #[test]
+    fn suspend_return_after_deadline_finishes_break_automatically() {
+        let config = config();
+        let (mut cycle, env) = setup();
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        env.advance(minutes(25));
+        assert_eq!(cycle.tick(&env), vec![Event::WorkFinished]);
+        env.advance(minutes(6));
+
+        assert!(cycle.suspend_returned(&env));
+        assert!(!cycle.woke_early());
+        assert_eq!(cycle.pending_suspend(), None);
+        assert_eq!(
+            cycle.tick(&env),
+            vec![Event::BreakFinished(BreakKind::Short)]
+        );
+        assert_eq!(cycle.phase(), Phase::BreakCompleted(BreakKind::Short));
+    }
+
+    #[test]
+    fn no_suspend_and_cancel_never_leave_pending_suspend() {
+        let config = config();
+        let (mut cycle, env) = setup();
+        cycle
+            .start(
+                &env,
+                &config,
+                StartOptions {
+                    no_suspend: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        env.advance(minutes(25));
+        assert_eq!(cycle.tick(&env), vec![Event::WorkFinished]);
+        assert_eq!(cycle.pending_suspend(), None);
+        assert_eq!(cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(cycle.break_error(), None);
+        assert!(!cycle.woke_early());
+        assert!(!cycle.suspend_failed("não se aplica"));
+        env.advance(minutes(5));
+        assert_eq!(
+            cycle.tick(&env),
+            vec![Event::BreakFinished(BreakKind::Short)]
+        );
+
+        cycle.start(&env, &config, StartOptions::default()).unwrap();
+        env.advance(minutes(25));
+        assert_eq!(cycle.tick(&env), vec![Event::WorkFinished]);
+        assert!(cycle.pending_suspend().is_some());
+        cycle.cancel().unwrap();
+        assert_eq!(cycle.phase(), Phase::Idle);
+        assert_eq!(cycle.pending_suspend(), None);
+        assert_eq!(cycle.break_error(), None);
     }
 }
