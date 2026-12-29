@@ -422,27 +422,6 @@ pub async fn serve_instance() -> Result<(), Box<dyn std::error::Error + Send + S
                 service.connections,
             )
         };
-        if let Some(trace_path) = std::env::var_os("BLACKOUTTY_TRACE") {
-            use std::io::Write;
-            if let Ok(mut trace) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(trace_path)
-            {
-                let _ = writeln!(
-                    trace,
-                    "ms={} shutdown={} active={} attached={} connections={} had={} idle={:?} phase={:?}",
-                    started.elapsed().as_millis(),
-                    shutdown,
-                    active,
-                    attached,
-                    connections,
-                    had_client.load(Ordering::Relaxed),
-                    idle_since.map(|instant| instant.elapsed().as_millis()),
-                    state.lock().await.cycle.phase(),
-                );
-            }
-        }
         if shutdown {
             break;
         }

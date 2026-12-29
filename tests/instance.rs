@@ -46,7 +46,6 @@ impl TempEnv {
             .env("XDG_CONFIG_HOME", &self.config)
             .env("LOCALAPPDATA", &self.data)
             .env("APPDATA", &self.config)
-            .env("BLACKOUTTY_TRACE", self.root.join("trace"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -211,10 +210,7 @@ fn attach_keeps_instance_alive_and_idle_exits_after_disconnect() {
 
     ui.detach().unwrap();
     drop(ui);
-    if !server.wait_until_exit(Duration::from_secs(2)) {
-        let trace = fs::read_to_string(env.root.join("trace")).unwrap_or_default();
-        panic!("servidor não encerrou; trace:\n{trace}");
-    }
+    assert!(server.wait_until_exit(Duration::from_secs(2)));
     wait_for_endpoint_removal(&endpoint_path);
 }
 
