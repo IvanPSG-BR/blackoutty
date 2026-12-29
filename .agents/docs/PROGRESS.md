@@ -2,18 +2,18 @@
 
 ## Estado atual
 
-- Marco atual: Marco 2 concluído aguardando PR (branch `feature/marco-2`)
-- Status: Marcos 0 e 1 concluídos; Marco 2 concluído aguardando PR; demais marcos pendentes
+- Marco atual: Marco 2 concluído com PR #10 aberto aguardando revisão/merge (branch `feature/marco-2`)
+- Status: Marcos 0 e 1 concluídos; Marco 2 concluído com PR #10 aberto; demais marcos pendentes
 - Último slice revisado: 2.5 — ciclo completo sem suspensão
 - Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; 51 testes unitários e 12 de integração passam e gate limpo.
 
 ## Próximo passo
 
-Abrir o PR do Marco 2 e aguardar revisão/merge; o próximo slice será detalhado apenas após o merge ou autorização explícita.
+Aguardar revisão/merge do PR #10 do Marco 2; o próximo slice será detalhado apenas após o merge ou autorização explícita.
 
 ## Roadmap aprovado
 
-Status: Marcos 0 e 1 concluídos; Marco 2 concluído aguardando PR; demais marcos pendentes.
+Status: Marcos 0 e 1 concluídos; Marco 2 concluído com PR #10 aberto; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
