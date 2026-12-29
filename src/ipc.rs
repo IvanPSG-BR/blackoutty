@@ -340,9 +340,55 @@ pub fn spawn_instance_with_env(
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0000_0008 | 0x0000_0200);
+        spawn_without_inherited_stdio(&mut command).map_err(IpcError::Spawn)
+    }
+    #[cfg(not(windows))]
+    {
+        command.spawn().map_err(IpcError::Spawn)
+    }
+}
+
+#[cfg(windows)]
+fn spawn_without_inherited_stdio(command: &mut Command) -> io::Result<Child> {
+    use std::ffi::c_void;
+
+    const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> *mut c_void;
+        fn GetHandleInformation(handle: *mut c_void, flags: *mut u32) -> i32;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
     }
 
-    command.spawn().map_err(IpcError::Spawn)
+    let mut saved = Vec::new();
+    for std_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        let handle = unsafe { GetStdHandle(std_handle) };
+        if handle.is_null() || handle as isize == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        let mut flags = 0u32;
+        if unsafe { GetHandleInformation(handle, &mut flags) } == 0 {
+            continue;
+        }
+        if flags & HANDLE_FLAG_INHERIT != 0
+            && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } != 0
+        {
+            saved.push((handle, flags & HANDLE_FLAG_INHERIT));
+        }
+    }
+
+    let result = command.spawn();
+    for (handle, flags) in saved {
+        unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, flags);
+        }
+    }
+    result
 }
 
 #[cfg(windows)]
