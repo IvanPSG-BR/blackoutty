@@ -228,40 +228,42 @@ fn civil_from_days(days: i64) -> (i32, u8, u8) {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    use std::cell::Cell;
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
 
     use super::{Environment, LocalDate};
 
+    #[derive(Clone)]
     pub struct FakeEnvironment {
-        now: Cell<SystemTime>,
-        today: Cell<LocalDate>,
+        now: Arc<Mutex<SystemTime>>,
+        today: Arc<Mutex<LocalDate>>,
     }
 
     impl FakeEnvironment {
         pub fn new(now: SystemTime, today: LocalDate) -> Self {
             Self {
-                now: Cell::new(now),
-                today: Cell::new(today),
+                now: Arc::new(Mutex::new(now)),
+                today: Arc::new(Mutex::new(today)),
             }
         }
 
         pub fn advance(&self, duration: Duration) {
-            self.now.set(self.now.get() + duration);
+            let mut now = self.now.lock().unwrap();
+            *now += duration;
         }
 
         pub fn set_today(&self, today: LocalDate) {
-            self.today.set(today);
+            *self.today.lock().unwrap() = today;
         }
     }
 
     impl Environment for FakeEnvironment {
         fn now(&self) -> SystemTime {
-            self.now.get()
+            *self.now.lock().unwrap()
         }
 
         fn local_date(&self, _at: SystemTime) -> LocalDate {
-            self.today.get()
+            *self.today.lock().unwrap()
         }
     }
 }
