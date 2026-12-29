@@ -17,6 +17,7 @@ use crate::ipc::{
 };
 use crate::sound::{SoundPlayer, SystemSound};
 use crate::state::{PersistedState, default_state_path};
+use crate::suspend::{SuspendBackend, SystemSuspender};
 
 const IDLE_EXIT_DELAY: Duration = Duration::from_millis(300);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,6 +41,8 @@ pub struct StatusSnapshot {
     pub daily: u64,
     pub total: u64,
     pub suspend: bool,
+    pub suspend_error: Option<String>,
+    pub woke_early: bool,
 }
 
 pub fn phase_wire(phase: Phase) -> &'static str {
@@ -99,6 +102,11 @@ impl StatusSnapshot {
                 "suspend".to_string(),
                 if self.suspend { "on" } else { "off" }.to_string(),
             ),
+            (
+                "suspend_error".to_string(),
+                self.suspend_error.clone().unwrap_or_default(),
+            ),
+            ("woke_early".to_string(), self.woke_early.to_string()),
         ]
     }
 
@@ -149,6 +157,17 @@ impl StatusSnapshot {
             "off" => false,
             other => return Err(IpcError::Protocol(format!("suspensão inválida: {other}"))),
         };
+        let suspend_error_raw = required("suspend_error")?;
+        let suspend_error = if suspend_error_raw.is_empty() {
+            None
+        } else {
+            Some(suspend_error_raw)
+        };
+        let woke_early = match required("woke_early")?.as_str() {
+            "true" => true,
+            "false" => false,
+            other => return Err(IpcError::Protocol(format!("despertar inválido: {other}"))),
+        };
         Ok(Self {
             phase,
             remaining_secs,
@@ -157,6 +176,8 @@ impl StatusSnapshot {
             daily,
             total,
             suspend,
+            suspend_error,
+            woke_early,
         })
     }
 }
@@ -242,6 +263,7 @@ struct ServiceState<E: Environment> {
     config_path: PathBuf,
     state_path: PathBuf,
     sound: Arc<dyn SoundPlayer>,
+    suspender: Arc<dyn SuspendBackend>,
     sound_enabled: bool,
     attached: usize,
     connections: usize,
@@ -258,6 +280,17 @@ impl<E: Environment> ServiceState<E> {
                     Event::BreakFinished(_) => 3,
                 };
                 let _ = self.sound.play(count);
+            }
+        }
+        if let Some(deadline) = self.cycle.pending_suspend() {
+            self.persist();
+            match self.suspender.suspend_until(deadline) {
+                Ok(()) => {
+                    self.cycle.suspend_returned(&self.env);
+                }
+                Err(error) => {
+                    self.cycle.suspend_failed(error.to_string());
+                }
             }
         }
         events
@@ -304,6 +337,8 @@ impl<E: Environment> ServiceState<E> {
             daily: self.cycle.stats().daily_for(self.env.today()),
             total: self.cycle.stats().total(),
             suspend: !self.cycle.no_suspend(),
+            suspend_error: self.cycle.break_error().map(str::to_string),
+            woke_early: self.cycle.woke_early(),
         }
     }
 }
@@ -379,6 +414,7 @@ pub async fn serve_instance() -> Result<(), Box<dyn std::error::Error + Send + S
         config_path,
         state_path,
         sound: Arc::new(SystemSound),
+        suspender: Arc::new(SystemSuspender::new()),
         sound_enabled: false,
         attached: 0,
         connections: 0,
@@ -635,18 +671,26 @@ pub fn format_status(snapshot: &StatusSnapshot) -> String {
             "desligada"
         }
     ));
+    if let Some(error) = snapshot.suspend_error.as_deref() {
+        lines.push(format!("erro de suspensão: {error}"));
+    }
+    if snapshot.woke_early {
+        lines.push("despertar: antecipado".to_string());
+    }
     lines.push("SP: não conectado".to_string());
     lines.join("\n")
 }
 
 pub fn format_status_json(snapshot: &StatusSnapshot) -> String {
     format!(
-        "{{\"running\":true,\"source\":\"normal\",\"phase\":{},\"remaining_seconds\":{},\"task\":{},\"cycle\":{},\"suspend\":{},\"sp_connected\":false}}",
+        "{{\"running\":true,\"source\":\"normal\",\"phase\":{},\"remaining_seconds\":{},\"task\":{},\"cycle\":{},\"suspend\":{},\"suspend_error\":{},\"woke_early\":{},\"sp_connected\":false}}",
         crate::json::quote(phase_wire(snapshot.phase)),
         crate::json::optional_u64(snapshot.remaining_secs),
         crate::json::optional_string(snapshot.task.as_deref()),
         snapshot.works_in_cycle,
-        snapshot.suspend
+        snapshot.suspend,
+        crate::json::optional_string(snapshot.suspend_error.as_deref()),
+        snapshot.woke_early
     )
 }
 
@@ -659,6 +703,8 @@ mod tests {
     use crate::cycle::{BreakKind, StartOptions};
     use crate::ipc;
     use crate::ipc::Response;
+    use crate::suspend::SuspendError;
+    use crate::suspend::testing::{FakeSuspend, FakeSuspendAction};
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -690,6 +736,8 @@ mod tests {
             daily: 3,
             total: 9,
             suspend: false,
+            suspend_error: Some("sem permissão".to_string()),
+            woke_early: true,
         };
         let fields = snapshot.to_fields();
         assert_eq!(StatusSnapshot::from_fields(&fields).unwrap(), snapshot);
@@ -701,6 +749,8 @@ mod tests {
             daily: 0,
             total: 0,
             suspend: true,
+            suspend_error: None,
+            woke_early: false,
         };
         assert_eq!(
             StatusSnapshot::from_fields(&cloneless.to_fields()).unwrap(),
@@ -727,6 +777,8 @@ mod tests {
             daily: 1,
             total: 4,
             suspend: true,
+            suspend_error: None,
+            woke_early: false,
         });
         assert!(text.contains("fonte: normal"));
         assert!(text.contains("fase: trabalhando"));
@@ -734,7 +786,30 @@ mod tests {
         assert!(text.contains("tarefa: tarefa"));
         assert!(text.contains("ciclo: 1"));
         assert!(text.contains("suspensão: ligada"));
+        assert!(!text.contains("erro de suspensão"));
+        assert!(!text.contains("despertar: antecipado"));
         assert!(text.contains("SP: não conectado"));
+    }
+
+    #[test]
+    fn status_format_reports_suspend_error_and_early_wake() {
+        let snapshot = StatusSnapshot {
+            phase: Phase::Break(BreakKind::Short),
+            remaining_secs: Some(40),
+            task: None,
+            works_in_cycle: 1,
+            daily: 1,
+            total: 1,
+            suspend: true,
+            suspend_error: Some("permissão insuficiente".to_string()),
+            woke_early: true,
+        };
+        let text = format_status(&snapshot);
+        assert!(text.contains("erro de suspensão: permissão insuficiente"));
+        assert!(text.contains("despertar: antecipado"));
+        let json = format_status_json(&snapshot);
+        assert!(json.contains("\"suspend_error\":\"permissão insuficiente\""));
+        assert!(json.contains("\"woke_early\":true"));
     }
 
     #[test]
@@ -747,6 +822,8 @@ mod tests {
             daily: 1,
             total: 4,
             suspend: false,
+            suspend_error: Some("a\"b".to_string()),
+            woke_early: false,
         };
         let text = format_status_json(&snapshot);
         assert!(text.contains("\"running\":true"));
@@ -756,6 +833,8 @@ mod tests {
         assert!(text.contains("\"task\":\"a\\\"b\\nc\""));
         assert!(text.contains("\"cycle\":2"));
         assert!(text.contains("\"suspend\":false"));
+        assert!(text.contains("\"suspend_error\":\"a\\\"b\""));
+        assert!(text.contains("\"woke_early\":false"));
         assert!(text.contains("\"sp_connected\":false"));
     }
 
@@ -792,12 +871,15 @@ mod tests {
         let state_path = dir.join("blackoutty").join("state");
         let fake = Arc::new(FakeSound::new());
         let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let suspender: Arc<dyn SuspendBackend> =
+            Arc::new(FakeSuspend::wake_at_deadline(env.clone()));
         let mut state = ServiceState {
             env,
             cycle,
             config_path: dir.join("blackoutty").join("config"),
             state_path: state_path.clone(),
             sound,
+            suspender,
             sound_enabled: true,
             attached: 0,
             connections: 0,
@@ -836,11 +918,12 @@ mod tests {
         fs::write(dir.join("blackoutty").join("config"), content).unwrap();
     }
 
-    fn make_service(
+    fn make_service_with_suspender(
         env: FakeEnvironment,
         cycle: Cycle,
         dir: &Path,
         sound: Arc<dyn SoundPlayer>,
+        suspender: Arc<dyn SuspendBackend>,
     ) -> ServiceState<FakeEnvironment> {
         ServiceState {
             env,
@@ -848,11 +931,23 @@ mod tests {
             config_path: dir.join("blackoutty").join("config"),
             state_path: dir.join("blackoutty").join("state"),
             sound,
+            suspender,
             sound_enabled: false,
             attached: 0,
             connections: 0,
             shutdown: false,
         }
+    }
+
+    fn make_service(
+        env: FakeEnvironment,
+        cycle: Cycle,
+        dir: &Path,
+        sound: Arc<dyn SoundPlayer>,
+    ) -> ServiceState<FakeEnvironment> {
+        let suspender: Arc<dyn SuspendBackend> =
+            Arc::new(FakeSuspend::wake_at_deadline(env.clone()));
+        make_service_with_suspender(env, cycle, dir, sound, suspender)
     }
 
     #[test]
@@ -867,10 +962,14 @@ mod tests {
         let fake = Arc::new(FakeSound::new());
         let sound: Arc<dyn SoundPlayer> = fake.clone();
         let mut state = make_service(env, Cycle::new(day), &dir, sound);
+        let countdown = StartOptions {
+            no_suspend: true,
+            ..Default::default()
+        };
 
-        state.start(StartOptions::default()).unwrap();
+        state.start(countdown.clone()).unwrap();
         state.cancel().unwrap();
-        state.start(StartOptions::default()).unwrap();
+        state.start(countdown.clone()).unwrap();
         state.env.advance(Duration::from_secs(30));
         state.pause().unwrap();
         state.resume().unwrap();
@@ -918,7 +1017,7 @@ mod tests {
         assert_eq!(loaded.total, 1);
         assert_eq!(loaded.works_in_cycle, 1);
 
-        state.start(StartOptions::default()).unwrap();
+        state.start(countdown).unwrap();
         state.env.advance(Duration::from_secs(60));
         assert_eq!(state.tick(), vec![Event::WorkFinished]);
         assert_eq!(state.cycle.phase(), Phase::Break(BreakKind::Short));
@@ -1035,5 +1134,192 @@ mod tests {
         assert_eq!(loaded.total, 1);
         assert_eq!(loaded.works_in_cycle, 1);
         fs::remove_dir_all(failing_dir).unwrap();
+    }
+
+    #[test]
+    fn service_suspends_work_end_and_wakes_at_break_deadline_with_sounds() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("suspend-wake");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = true\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let suspend = Arc::new(FakeSuspend::wake_at_deadline(env.clone()));
+        let suspender: Arc<dyn SuspendBackend> = suspend.clone();
+        let mut state =
+            make_service_with_suspender(env.clone(), Cycle::new(day), &dir, sound, suspender);
+
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(suspend.calls(), vec![UNIX_EPOCH + Duration::from_secs(120)]);
+        assert_eq!(fake.calls(), vec![1]);
+        assert_eq!(state.cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(state.env.now(), UNIX_EPOCH + Duration::from_secs(120));
+        let snapshot = state.snapshot();
+        assert!(snapshot.suspend);
+        assert_eq!(snapshot.suspend_error, None);
+        assert!(!snapshot.woke_early);
+
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert_eq!(fake.calls(), vec![1, 3]);
+        assert_eq!(state.cycle.phase(), Phase::BreakCompleted(BreakKind::Short));
+        assert_eq!(suspend.calls().len(), 1);
+
+        let loaded = PersistedState::load(&state.state_path, day).unwrap();
+        assert_eq!(loaded.daily, 1);
+        assert_eq!(loaded.total, 1);
+        assert_eq!(loaded.works_in_cycle, 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_suspend_failure_reports_error_and_uses_countdown_sounds() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("suspend-fail");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = true\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let suspend = Arc::new(FakeSuspend::with_actions(
+            env.clone(),
+            vec![FakeSuspendAction::Fail(SuspendError::Permission(
+                "negada".to_string(),
+            ))],
+        ));
+        let suspender: Arc<dyn SuspendBackend> = suspend.clone();
+        let mut state =
+            make_service_with_suspender(env.clone(), Cycle::new(day), &dir, sound, suspender);
+
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(suspend.calls().len(), 1);
+        assert_eq!(fake.calls(), vec![1]);
+        assert_eq!(state.cycle.phase(), Phase::Break(BreakKind::Short));
+        assert_eq!(state.env.now(), UNIX_EPOCH + Duration::from_secs(60));
+        let snapshot = state.snapshot();
+        let error = snapshot.suspend_error.clone().unwrap();
+        assert!(error.contains("permissão insuficiente"));
+        assert!(!snapshot.woke_early);
+        let text = format_status(&snapshot);
+        assert!(text.contains("erro de suspensão: permissão insuficiente"));
+        let json = format_status_json(&snapshot);
+        assert!(json.contains("\"suspend_error\":\"permissão insuficiente"));
+
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert_eq!(fake.calls(), vec![1, 3]);
+        assert_eq!(suspend.calls().len(), 1);
+        assert_eq!(state.snapshot().suspend_error, None);
+        assert_eq!(state.cycle.phase(), Phase::BreakCompleted(BreakKind::Short));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_early_wake_keeps_remaining_time_without_resuspending() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("suspend-early");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 2\nlong_break = 0\nlong_break_every = 4\nsound = true\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let suspend = Arc::new(FakeSuspend::with_actions(
+            env.clone(),
+            vec![FakeSuspendAction::EarlyWake(Duration::from_secs(20))],
+        ));
+        let suspender: Arc<dyn SuspendBackend> = suspend.clone();
+        let mut state =
+            make_service_with_suspender(env.clone(), Cycle::new(day), &dir, sound, suspender);
+
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(suspend.calls(), vec![UNIX_EPOCH + Duration::from_secs(180)]);
+        assert_eq!(state.env.now(), UNIX_EPOCH + Duration::from_secs(80));
+        assert_eq!(fake.calls(), vec![1]);
+        let snapshot = state.snapshot();
+        assert!(snapshot.woke_early);
+        assert_eq!(snapshot.suspend_error, None);
+        assert_eq!(snapshot.remaining_secs, Some(100));
+
+        state.env.advance(Duration::from_secs(100));
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert_eq!(fake.calls(), vec![1, 3]);
+        assert_eq!(suspend.calls().len(), 1);
+        assert!(!state.snapshot().woke_early);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_no_suspend_skips_backend_and_keeps_countdown() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("no-suspend");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = true\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let suspend = Arc::new(FakeSuspend::wake_at_deadline(env.clone()));
+        let suspender: Arc<dyn SuspendBackend> = suspend.clone();
+        let mut state =
+            make_service_with_suspender(env.clone(), Cycle::new(day), &dir, sound, suspender);
+
+        state
+            .start(StartOptions {
+                no_suspend: true,
+                ..Default::default()
+            })
+            .unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert!(suspend.calls().is_empty());
+        assert_eq!(fake.calls(), vec![1]);
+        assert_eq!(state.env.now(), UNIX_EPOCH + Duration::from_secs(60));
+        assert!(!state.snapshot().suspend);
+
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert_eq!(fake.calls(), vec![1, 3]);
+        assert!(suspend.calls().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_sound_disabled_still_uses_suspend_backend() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("silent-suspend");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = false\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let suspend = Arc::new(FakeSuspend::wake_at_deadline(env.clone()));
+        let suspender: Arc<dyn SuspendBackend> = suspend.clone();
+        let mut state =
+            make_service_with_suspender(env.clone(), Cycle::new(day), &dir, sound, suspender);
+
+        state.start(StartOptions::default()).unwrap();
+        state.env.advance(Duration::from_secs(60));
+        assert_eq!(state.tick(), vec![Event::WorkFinished]);
+        assert_eq!(suspend.calls().len(), 1);
+        assert!(fake.calls().is_empty());
+        assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
+        assert!(fake.calls().is_empty());
+        assert_eq!(suspend.calls().len(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

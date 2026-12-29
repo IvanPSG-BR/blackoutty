@@ -530,6 +530,8 @@ fn status_json_reports_running_state_and_config_changes_only_next_session() {
     assert!(stdout.contains("\"task\":\"a\\\"b\\\\c\""));
     assert!(stdout.contains("\"remaining_seconds\":"));
     assert!(stdout.contains("\"suspend\":false"));
+    assert!(stdout.contains("\"suspend_error\":null"));
+    assert!(stdout.contains("\"woke_early\":false"));
     assert!(stdout.contains("\"sp_connected\":false"));
 
     let output = env.run(&["status"]);

@@ -3,36 +3,17 @@
 ## Estado atual
 
 - Marco atual: Marco 3 — Pausa forçada em andamento (branch `feature/marco-3`, a partir de `main` com PR #10 mesclado)
-- Status: Marcos 0, 1 e 2 concluídos; Marco 3 em andamento; demais marcos pendentes
-- Último slice revisado: 3.3 — backend Windows de suspensão com despertar
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; regras de suspensão no ciclo com prazo de despertar, falha para contagem com erro, despertar automático/antecipado sem re-suspensão e `--no-suspend`; backend Linux de suspensão com alarme RTC, escolha `mem`/`freeze`, diagnóstico e testes em sysfs temporário; backend Windows com timer de despertar, privilégio de desligamento, diagnóstico e cross-check de compilação; 67 testes unitários e 12 de integração passam e gate limpo.
+- Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes
+- Último slice revisado: 3.4 — integração do fluxo de pausa forçada na CLI/instância
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; regras de suspensão no ciclo com prazo de despertar, falha para contagem com erro, despertar automático/antecipado sem re-suspensão e `--no-suspend`; backend Linux de suspensão com alarme RTC, escolha `mem`/`freeze`, diagnóstico e testes em sysfs temporário; backend Windows com timer de despertar, privilégio de desligamento, diagnóstico e cross-check de compilação; integração da suspensão na instância com persistência antes de suspender, fallback para contagem com erro visível, status texto/JSON com erro e despertar antecipado e testes com fakes; 73 testes unitários e 12 de integração passam e gate limpo.
 
-## Próximo slice
+## Próximo marco
 
-### Slice 3.4 — Integração do fluxo de pausa forçada na CLI/instância
-
-**Objetivo:** conectar o backend de suspensão à instância para que o fim do trabalho programe o despertar ou caia em contagem com erro visível, mantendo os avisos sonoros e o relato de estado pela CLI.
-
-**Critério de aceite:**
-- [ ] Fim do trabalho com suspensão ativa chama o backend com o prazo da pausa; retorno após o prazo ou antecipado não re-suspende e segue a regra de avisos do ciclo.
-- [ ] Falha de suspensão cai para contagem regressiva com erro visível em `status` e `status --json`, sem bloquear a sessão e sem nova tentativa.
-- [ ] `--no-suspend` não chama o backend; `sound=false` continua suspendendo; 1 toque no fim do trabalho e 3 no fim da pausa, sem toque no despertar antecipado.
-- [ ] `status` reporta erro de suspensão e despertar antecipado em texto e JSON; instância persiste o fim do trabalho antes de suspender.
-
-**Verificação:**
-- [ ] Testes: `cargo test --all-targets`
-- [ ] Gate: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`
-- [ ] Checagem comportamental: testes de serviço com backend, relógio e som falsos; integração CLI existente cobre `--no-suspend` e novos campos JSON.
-
-**Dependências:** Slice 3.3
-
-**Escopo provável:** serviço da instância, snapshot/formatação de status, ambiente falso e testes de integração.
-
-**Tamanho estimado:** Médio
+Marco 4 — TUI (aguardando início após o PR do Marco 3). Detalhar o primeiro slice no início do próximo marco.
 
 ## Roadmap aprovado
 
-Status: Marcos 0, 1 e 2 concluídos; Marco 3 em andamento; demais marcos pendentes.
+Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
@@ -54,7 +35,7 @@ Status: Marcos 0, 1 e 2 concluídos; Marco 3 em andamento; demais marcos pendent
 - [x] 3.1 Regras de suspensão na máquina de estados: programar despertar, suspender, falhar para contagem com erro visível, despertar manual antecipado sem re-suspender e sem 3 sons
 - [x] 3.2 Backend Linux de suspensão com alarme de despertar + diagnóstico de suporte/permissão; smoke test manual registrado
 - [x] 3.3 Backend Windows de suspensão com alarme de despertar + diagnóstico; cross-check de compilação e smoke test manual registrado
-- [ ] 3.4 Integração do fluxo de pausa forçada na CLI/instância: `--no-suspend`, fallback, relato de estado/erro de suspensão e sons 1/3 conforme o caso
+- [x] 3.4 Integração do fluxo de pausa forçada na CLI/instância: `--no-suspend`, fallback, relato de estado/erro de suspensão e sons 1/3 conforme o caso
 
 ### Marco 4 — TUI
 - [ ] 4.1 TUI principal conectada à instância: fase, timer, tarefa, pontos do ciclo, pausa concluída/despertar antecipado, erros e atualização ao vivo
@@ -89,6 +70,8 @@ Status: Marcos 0, 1 e 2 concluídos; Marco 3 em andamento; demais marcos pendent
 - Formato do arquivo de configuração: texto `chave = valor`, uma chave por linha, comentários com `#`; chaves ausentes usam o padrão. No Windows a restrição do arquivo de configuração usa a ACL herdada de `%APPDATA%` (o perfil do usuário), sem API nativa adicional; em Unix o arquivo fica com modo 0600.
 - Override `--break` da sessão altera a pausa curta; a pausa longa continua vindo de `long_break` da configuração. `start` sem tarefa mantém a tarefa já definida no estado (que pode ter sido editada antes).
 - Estado persistido fica em arquivo `chave = valor` no diretório de dados padrão do SO (`date`, `daily`, `total`, `cycle`) e guarda apenas estatísticas e progresso do ciclo; fase ativa, tarefa e timer reiniciam ociosos após restauração. A virada de data é normalizada ao carregar e só é regravada no próximo salvamento.
+- Despertar antecipado não toca aviso ao acordar; o tempo restante da pausa continua em contagem e, ao fim, a pausa conclui com os 3 avisos.
+- Falha de suspensão vira contagem regressiva com erro visível na fase de pausa; o erro some quando a pausa conclui ou é cancelada.
 
 ## Bloqueios
 

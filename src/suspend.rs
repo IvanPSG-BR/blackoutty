@@ -639,3 +639,75 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::time::{Duration, SystemTime};
+
+    use super::{SuspendBackend, SuspendError};
+    use crate::clock::Environment;
+    use crate::clock::testing::FakeEnvironment;
+
+    #[derive(Debug, Clone)]
+    pub enum FakeSuspendAction {
+        WakeAtDeadline,
+        EarlyWake(Duration),
+        Fail(SuspendError),
+    }
+
+    pub struct FakeSuspend {
+        env: FakeEnvironment,
+        actions: Mutex<VecDeque<FakeSuspendAction>>,
+        calls: Mutex<Vec<SystemTime>>,
+    }
+
+    impl FakeSuspend {
+        pub fn wake_at_deadline(env: FakeEnvironment) -> Self {
+            Self::with_actions(env, Vec::new())
+        }
+
+        pub fn with_actions(env: FakeEnvironment, actions: Vec<FakeSuspendAction>) -> Self {
+            Self {
+                env,
+                actions: Mutex::new(actions.into()),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        pub fn calls(&self) -> Vec<SystemTime> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl SuspendBackend for FakeSuspend {
+        fn diagnose(&self) -> Result<(), SuspendError> {
+            Ok(())
+        }
+
+        fn suspend_until(&self, deadline: SystemTime) -> Result<(), SuspendError> {
+            self.calls.lock().unwrap().push(deadline);
+            let action = self
+                .actions
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(FakeSuspendAction::WakeAtDeadline);
+            match action {
+                FakeSuspendAction::WakeAtDeadline => {
+                    let delay = deadline
+                        .duration_since(self.env.now())
+                        .unwrap_or(Duration::ZERO);
+                    self.env.advance(delay);
+                    Ok(())
+                }
+                FakeSuspendAction::EarlyWake(duration) => {
+                    self.env.advance(duration);
+                    Ok(())
+                }
+                FakeSuspendAction::Fail(error) => Err(error),
+            }
+        }
+    }
+}
