@@ -1,5 +1,5 @@
 use std::fmt;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SuspendError {
@@ -31,7 +31,17 @@ pub fn wake_epoch_seconds(deadline: SystemTime) -> Result<u64, SuspendError> {
     let duration = deadline
         .duration_since(UNIX_EPOCH)
         .map_err(|_| SuspendError::Failed("prazo de despertar anterior à epoch".to_string()))?;
-    Ok(duration.as_secs() + u64::from(duration.subsec_nanos() > 0))
+    Ok(epoch_seconds_ceil(duration))
+}
+
+fn epoch_seconds_ceil(duration: Duration) -> u64 {
+    duration.as_secs() + u64::from(duration.subsec_nanos() > 0)
+}
+
+fn duration_to_100ns_ceil(duration: Duration) -> Result<i64, SuspendError> {
+    let ticks = duration.as_nanos().div_ceil(100);
+    i64::try_from(ticks)
+        .map_err(|_| SuspendError::Failed("prazo de despertar longo demais".to_string()))
 }
 
 pub fn wake_delay_100ns(
@@ -44,10 +54,7 @@ pub fn wake_delay_100ns(
     if duration.is_zero() {
         return Ok(None);
     }
-    let ticks = duration.as_nanos().div_ceil(100);
-    let ticks = i64::try_from(ticks)
-        .map_err(|_| SuspendError::Failed("prazo de despertar longo demais".to_string()))?;
-    Ok(Some(ticks))
+    duration_to_100ns_ceil(duration).map(Some)
 }
 
 pub use platform::SystemSuspender;
@@ -607,17 +614,44 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
+    fn epoch_seconds_rounds_up_any_partial_second() {
+        assert_eq!(epoch_seconds_ceil(Duration::from_secs(100)), 100);
+        assert_eq!(
+            epoch_seconds_ceil(Duration::from_secs(100) + Duration::from_nanos(1)),
+            101
+        );
+    }
+
+    #[test]
     fn wake_epoch_rounds_up_partial_seconds() {
         assert_eq!(
             wake_epoch_seconds(UNIX_EPOCH + Duration::from_secs(100)).unwrap(),
             100
         );
         assert_eq!(
-            wake_epoch_seconds(UNIX_EPOCH + Duration::from_secs(100) + Duration::from_nanos(1))
+            wake_epoch_seconds(UNIX_EPOCH + Duration::from_secs(100) + Duration::from_millis(1))
                 .unwrap(),
             101
         );
         let error = wake_epoch_seconds(UNIX_EPOCH - Duration::from_secs(1)).unwrap_err();
+        assert!(matches!(error, SuspendError::Failed(_)));
+    }
+
+    #[test]
+    fn duration_to_100ns_rounds_up_any_partial_tick() {
+        assert_eq!(
+            duration_to_100ns_ceil(Duration::from_secs(1)).unwrap(),
+            10_000_000
+        );
+        assert_eq!(
+            duration_to_100ns_ceil(Duration::from_nanos(100)).unwrap(),
+            1
+        );
+        assert_eq!(
+            duration_to_100ns_ceil(Duration::from_nanos(101)).unwrap(),
+            2
+        );
+        let error = duration_to_100ns_ceil(Duration::from_secs(i64::MAX as u64)).unwrap_err();
         assert!(matches!(error, SuspendError::Failed(_)));
     }
 
@@ -629,8 +663,8 @@ mod tests {
             Some(10_000_000)
         );
         assert_eq!(
-            wake_delay_100ns(now, now + Duration::from_nanos(101)).unwrap(),
-            Some(2)
+            wake_delay_100ns(now, now + Duration::from_millis(1)).unwrap(),
+            Some(10_000)
         );
         assert_eq!(wake_delay_100ns(now, now).unwrap(), None);
         assert_eq!(

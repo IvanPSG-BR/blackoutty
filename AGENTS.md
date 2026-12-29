@@ -47,7 +47,7 @@
 
 ## Gate de verificação
 
-Por slice: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`. Toda mudança de comportamento precisa de teste ou verificação executável registrada; TUI/CLI com testes de integração/snapshot quando possível; suspensão/despertar/som só com fakes em teste. CI deve rodar Linux + Windows (remover macOS) e checar build aarch64 Linux. Sem evidência, o slice não fecha.
+Por slice: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`. Toda mudança de comportamento precisa de teste ou verificação executável registrada; TUI/CLI com testes de integração/snapshot quando possível; suspensão/despertar/som só com fakes em teste. CI deve rodar Linux + Windows (remover macOS) e checar build aarch64 Linux. Sem evidência, o slice não fecha. Testes de tempo devem validar aritmética com `Duration` puro ou usar deslocamentos de `SystemTime` múltiplos de 1 ms, pois o Windows trunca resoluções abaixo de 100 ns; com o target instalado, rodar também `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings` antes do PR.
 
 ## Skills
 
