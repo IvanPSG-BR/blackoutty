@@ -346,6 +346,7 @@ pub fn spawn_instance_with_env(
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 #[repr(C)]
 struct Overlapped {
     internal: usize,
@@ -358,7 +359,7 @@ struct Overlapped {
 pub(crate) struct InstanceLock {
     _file: File,
     #[cfg(windows)]
-    overlapped: Overlapped,
+    _overlapped: Overlapped,
 }
 
 pub(crate) fn acquire_instance_lock(directory: &Path) -> Result<Option<InstanceLock>, IpcError> {
@@ -435,7 +436,7 @@ pub(crate) fn acquire_instance_lock(directory: &Path) -> Result<Option<InstanceL
         if result != 0 {
             Ok(Some(InstanceLock {
                 _file: file,
-                overlapped,
+                _overlapped: overlapped,
             }))
         } else {
             let error = io::Error::last_os_error();
