@@ -34,6 +34,22 @@ pub fn wake_epoch_seconds(deadline: SystemTime) -> Result<u64, SuspendError> {
     Ok(duration.as_secs() + u64::from(duration.subsec_nanos() > 0))
 }
 
+pub fn wake_delay_100ns(
+    now: SystemTime,
+    deadline: SystemTime,
+) -> Result<Option<i64>, SuspendError> {
+    let Ok(duration) = deadline.duration_since(now) else {
+        return Ok(None);
+    };
+    if duration.is_zero() {
+        return Ok(None);
+    }
+    let ticks = duration.as_nanos().div_ceil(100);
+    let ticks = i64::try_from(ticks)
+        .map_err(|_| SuspendError::Failed("prazo de despertar longo demais".to_string()))?;
+    Ok(Some(ticks))
+}
+
 pub use platform::SystemSuspender;
 
 #[cfg(target_os = "linux")]
@@ -368,7 +384,194 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+mod platform {
+    use std::ffi::c_void;
+    use std::io;
+    use std::ptr;
+    use std::time::SystemTime;
+
+    use super::{SuspendBackend, SuspendError, wake_delay_100ns};
+
+    #[repr(C)]
+    struct Luid {
+        low: u32,
+        high: i32,
+    }
+
+    #[repr(C)]
+    struct TokenPrivileges {
+        count: u32,
+        luid: Luid,
+        attributes: u32,
+    }
+
+    #[link(name = "powrprof")]
+    unsafe extern "system" {
+        fn IsPwrSuspendAllowed() -> u8;
+        fn SetSuspendState(hibernate: u8, force: u8, disable_wake_events: u8) -> u8;
+    }
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(
+            process: *mut c_void,
+            desired_access: u32,
+            token: *mut *mut c_void,
+        ) -> i32;
+        fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut Luid) -> i32;
+        fn AdjustTokenPrivileges(
+            token: *mut c_void,
+            disable_all: i32,
+            new_state: *const TokenPrivileges,
+            buffer_len: u32,
+            previous: *mut c_void,
+            return_len: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CreateWaitableTimerW(
+            attributes: *mut c_void,
+            manual_reset: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn SetWaitableTimer(
+            timer: *mut c_void,
+            due: *const i64,
+            period: i32,
+            completion: *mut c_void,
+            arg: *mut c_void,
+            resume: i32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const TOKEN_ADJUST_PRIVILEGES: u32 = 0x0020;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const SE_PRIVILEGE_ENABLED: u32 = 0x0002;
+    const ERROR_NOT_ALL_ASSIGNED: i32 = 1300;
+
+    #[derive(Debug, Default, Clone, Copy)]
+    pub struct SystemSuspender;
+
+    impl SystemSuspender {
+        pub fn new() -> Self {
+            Self
+        }
+    }
+
+    fn enable_shutdown_privilege() -> Result<(), SuspendError> {
+        let mut token: *mut c_void = ptr::null_mut();
+        let opened = unsafe {
+            OpenProcessToken(
+                GetCurrentProcess(),
+                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                &mut token,
+            )
+        };
+        if opened == 0 || token.is_null() {
+            return Err(SuspendError::Permission(format!(
+                "não foi possível abrir o token do processo: {}",
+                io::Error::last_os_error()
+            )));
+        }
+
+        let privilege: Vec<u16> = "SeShutdownPrivilege\0".encode_utf16().collect();
+        let mut luid = Luid { low: 0, high: 0 };
+        let looked_up =
+            unsafe { LookupPrivilegeValueW(ptr::null(), privilege.as_ptr(), &mut luid) };
+        if looked_up == 0 {
+            let error = io::Error::last_os_error();
+            unsafe {
+                CloseHandle(token);
+            }
+            return Err(SuspendError::Failed(format!(
+                "não foi possível consultar SeShutdownPrivilege: {error}"
+            )));
+        }
+
+        let privileges = TokenPrivileges {
+            count: 1,
+            luid,
+            attributes: SE_PRIVILEGE_ENABLED,
+        };
+        let adjusted = unsafe {
+            AdjustTokenPrivileges(token, 0, &privileges, 0, ptr::null_mut(), ptr::null_mut())
+        };
+        let error = io::Error::last_os_error();
+        unsafe {
+            CloseHandle(token);
+        }
+        if adjusted == 0 {
+            return Err(SuspendError::Permission(format!(
+                "não foi possível habilitar SeShutdownPrivilege: {error}"
+            )));
+        }
+        if error.raw_os_error() == Some(ERROR_NOT_ALL_ASSIGNED) {
+            return Err(SuspendError::Permission(
+                "privilégio de suspensão não concedido ao processo".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    impl SuspendBackend for SystemSuspender {
+        fn diagnose(&self) -> Result<(), SuspendError> {
+            let allowed = unsafe { IsPwrSuspendAllowed() };
+            if allowed == 0 {
+                return Err(SuspendError::Unsupported(
+                    "suspensão indisponível ou bloqueada pelas políticas de energia do Windows"
+                        .to_string(),
+                ));
+            }
+            Ok(())
+        }
+
+        fn suspend_until(&self, deadline: SystemTime) -> Result<(), SuspendError> {
+            self.diagnose()?;
+            let Some(ticks) = wake_delay_100ns(SystemTime::now(), deadline)? else {
+                return Ok(());
+            };
+            enable_shutdown_privilege()?;
+            let timer = unsafe { CreateWaitableTimerW(ptr::null_mut(), 1, ptr::null()) };
+            if timer.is_null() {
+                return Err(SuspendError::Failed(format!(
+                    "CreateWaitableTimerW falhou: {}",
+                    io::Error::last_os_error()
+                )));
+            }
+            let outcome = (|| {
+                let due = -ticks;
+                let armed = unsafe {
+                    SetWaitableTimer(timer, &due, 0, ptr::null_mut(), ptr::null_mut(), 1)
+                };
+                if armed == 0 {
+                    return Err(SuspendError::Failed(format!(
+                        "SetWaitableTimer falhou: {}",
+                        io::Error::last_os_error()
+                    )));
+                }
+                let suspended = unsafe { SetSuspendState(0, 0, 0) };
+                if suspended == 0 {
+                    return Err(SuspendError::Failed(format!(
+                        "SetSuspendState falhou: {}",
+                        io::Error::last_os_error()
+                    )));
+                }
+                Ok(())
+            })();
+            unsafe {
+                CloseHandle(timer);
+            }
+            outcome
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 mod platform {
     use std::time::SystemTime;
 
@@ -416,5 +619,23 @@ mod tests {
         );
         let error = wake_epoch_seconds(UNIX_EPOCH - Duration::from_secs(1)).unwrap_err();
         assert!(matches!(error, SuspendError::Failed(_)));
+    }
+
+    #[test]
+    fn wake_delay_uses_100ns_units_rounded_up() {
+        let now = UNIX_EPOCH + Duration::from_secs(1000);
+        assert_eq!(
+            wake_delay_100ns(now, now + Duration::from_secs(1)).unwrap(),
+            Some(10_000_000)
+        );
+        assert_eq!(
+            wake_delay_100ns(now, now + Duration::from_nanos(101)).unwrap(),
+            Some(2)
+        );
+        assert_eq!(wake_delay_100ns(now, now).unwrap(), None);
+        assert_eq!(
+            wake_delay_100ns(now, now - Duration::from_millis(1)).unwrap(),
+            None
+        );
     }
 }
