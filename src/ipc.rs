@@ -1,6 +1,6 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -345,6 +345,16 @@ pub fn spawn_instance_with_env(
     command.spawn().map_err(IpcError::Spawn)
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct Overlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    h_event: *mut std::ffi::c_void,
+}
+
 pub(crate) struct InstanceLock {
     _file: File,
     #[cfg(windows)]
@@ -391,15 +401,6 @@ pub(crate) fn acquire_instance_lock(directory: &Path) -> Result<Option<InstanceL
     {
         use std::ffi::c_void;
         use std::os::windows::io::AsRawHandle;
-
-        #[repr(C)]
-        struct Overlapped {
-            internal: usize,
-            internal_high: usize,
-            offset: u32,
-            offset_high: u32,
-            h_event: *mut c_void,
-        }
 
         unsafe extern "system" {
             fn LockFileEx(
@@ -475,6 +476,8 @@ pub fn generate_token() -> String {
 fn fill_random(bytes: &mut [u8]) -> bool {
     #[cfg(unix)]
     {
+        use std::io::Read;
+
         match File::open("/dev/urandom").and_then(|mut file| file.read_exact(bytes)) {
             Ok(()) => true,
             Err(_) => false,
