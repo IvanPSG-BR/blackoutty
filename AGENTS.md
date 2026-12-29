@@ -47,7 +47,15 @@
 
 ## Gate de verificação
 
-Por slice: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`. Toda mudança de comportamento precisa de teste ou verificação executável registrada; TUI/CLI com testes de integração/snapshot quando possível; suspensão/despertar/som só com fakes em teste. CI deve rodar Linux + Windows (remover macOS) e checar build aarch64 Linux. Sem evidência, o slice não fecha. Testes de tempo devem validar aritmética com `Duration` puro ou usar deslocamentos de `SystemTime` múltiplos de 1 ms, pois o Windows trunca resoluções abaixo de 100 ns; com o target instalado, rodar também `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings` antes do PR.
+Por slice: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`. Antes do commit/PR, rodar também `cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings` (instalar o target se faltar). Toda mudança de comportamento precisa de teste ou verificação executável registrada; TUI/CLI com testes de integração/snapshot quando possível; suspensão/despertar/som só com fakes em teste. CI deve rodar Linux + Windows e checar build aarch64 Linux. Sem evidência, o slice não fecha.
+
+## Portabilidade Windows
+
+- O ambiente local só executa Linux; ramos `#[cfg(windows)]` e diferenças de SO não são exercitados pelo gate local, então só falham no CI. Windows é alvo de validação obrigatório antes de considerar o slice/marco pronto, não apenas responsabilidade do CI após o push.
+- Em mudança que toque SO, tempo, processos, IPC, arquivos, locks ou `cfg(...)`: revisar cada ramo específico de plataforma; manter a lógica no código comum e testável por fakes que rodam no host, deixando o wrapper de SO fino; rodar o clippy do target Windows; pedir ao `reviewer` que verifique explicitamente a portabilidade Windows.
+- Testes não podem depender de comportamento Unix: resolução de `SystemTime` (o Windows trunca abaixo de 100 ns; validar aritmética com `Duration` puro ou deslocamentos de pelo menos 1 ms), herança de stdio/handles em processo filho, lock de arquivo, separadores de caminho ou sinais. Comportamento que só existe no Windows deve ter a parte neutra extraída e testada; o que não for reproduzível localmente fica registrado como pendente em `PROGRESS.md` e precisa passar no job Windows do CI.
+- Após push/PR, confirmar o job Windows verde antes de encerrar o marco ou iniciar o próximo; check vermelho bloqueia. Se não houver como acompanhar o CI, registrar explicitamente a pendência em vez de declarar concluído só com o gate Linux e o cross-compile.
+- Armadilhas já observadas: campos exclusivos do Windows sob `-D warnings`, herança de stdio/handles ao criar processo filho e resolução de 100 ns do relógio.
 
 ## Skills
 

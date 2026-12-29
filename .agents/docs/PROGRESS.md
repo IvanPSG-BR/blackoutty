@@ -72,7 +72,7 @@ Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes.
 - Estado persistido fica em arquivo `chave = valor` no diretório de dados padrão do SO (`date`, `daily`, `total`, `cycle`) e guarda apenas estatísticas e progresso do ciclo; fase ativa, tarefa e timer reiniciam ociosos após restauração. A virada de data é normalizada ao carregar e só é regravada no próximo salvamento.
 - Despertar antecipado não toca aviso ao acordar; o tempo restante da pausa continua em contagem e, ao fim, a pausa conclui com os 3 avisos.
 - Falha de suspensão vira contagem regressiva com erro visível na fase de pausa; o erro some quando a pausa conclui ou é cancelada.
-- Testes de tempo evitam depender de resolução sub-100 ns do `SystemTime` (o Windows trunca): aritmética de prazos é validada em funções puras sobre `Duration` e deslocamentos de `SystemTime` usam múltiplos de 1 ms; o gate inclui cross-check Windows quando o target está instalado.
+- Falhas recorrentes só no CI Windows vinham de validar apenas Linux localmente; o método em `AGENTS.md` agora exige revisão de portabilidade Windows, clippy do target Windows, testes neutros de resolução/lock/stdio e confirmação do job Windows antes de encerrar o marco.
 
 ## Bloqueios
 
