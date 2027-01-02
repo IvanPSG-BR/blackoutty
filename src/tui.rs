@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -77,13 +78,82 @@ impl TuiBackend for InstanceBackend {
     }
 }
 
+const SETTINGS_FIELDS: [SettingsField; 6] = [
+    SettingsField::Work,
+    SettingsField::Break,
+    SettingsField::LongBreak,
+    SettingsField::LongBreakEvery,
+    SettingsField::Sound,
+    SettingsField::SpToken,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsField {
+    Work,
+    Break,
+    LongBreak,
+    LongBreakEvery,
+    Sound,
+    SpToken,
+}
+
+impl SettingsField {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Work => "work",
+            Self::Break => "break",
+            Self::LongBreak => "long_break",
+            Self::LongBreakEvery => "long_break_every",
+            Self::Sound => "sound",
+            Self::SpToken => "sp_token",
+        }
+    }
+
+    fn raw_value(self, config: &Config) -> String {
+        match self {
+            Self::Work => config.work_minutes.to_string(),
+            Self::Break => config.break_minutes.to_string(),
+            Self::LongBreak => config.long_break_minutes.to_string(),
+            Self::LongBreakEvery => config.long_break_every.to_string(),
+            Self::Sound => config.sound.to_string(),
+            Self::SpToken => config.sp_token.clone().unwrap_or_default(),
+        }
+    }
+
+    fn display_value(self, config: &Config) -> String {
+        if self == Self::SpToken {
+            let value = self.raw_value(config);
+            if value.is_empty() {
+                "(vazio)".to_string()
+            } else {
+                mask_secret(&value)
+            }
+        } else {
+            self.raw_value(config)
+        }
+    }
+
+    fn is_secret(self) -> bool {
+        self == Self::SpToken
+    }
+}
+
+struct SettingsState {
+    config: Config,
+    selected: usize,
+    editing: Option<String>,
+    message: Option<String>,
+}
+
 pub struct TuiApp<B: TuiBackend> {
     backend: B,
     status: Option<StatusSnapshot>,
     config: Config,
+    config_path: Option<PathBuf>,
     connection_error: Option<String>,
     message: Option<String>,
     editing_task: Option<String>,
+    settings: Option<SettingsState>,
     last_sound_failures: Option<u64>,
     pending_bells: u32,
     running: bool,
@@ -95,13 +165,20 @@ impl<B: TuiBackend> TuiApp<B> {
             backend,
             status: None,
             config,
+            config_path: None,
             connection_error: None,
             message: None,
             editing_task: None,
+            settings: None,
             last_sound_failures: None,
             pending_bells: 0,
             running: true,
         }
+    }
+
+    pub fn with_config_path(mut self, path: PathBuf) -> Self {
+        self.config_path = Some(path);
+        self
     }
 
     pub fn refresh(&mut self) {
@@ -135,6 +212,10 @@ impl<B: TuiBackend> TuiApp<B> {
             self.running = false;
             return;
         }
+        if self.settings.is_some() {
+            self.handle_settings_key(key);
+            return;
+        }
         if self.editing_task.is_some() {
             self.handle_task_edit_key(key);
             return;
@@ -147,7 +228,106 @@ impl<B: TuiBackend> TuiApp<B> {
             KeyCode::Char(' ') => self.handle_space(),
             KeyCode::Char('e') | KeyCode::Char('E') => self.begin_task_edit(),
             KeyCode::Char('r') | KeyCode::Char('R') => self.cancel_session(),
+            KeyCode::Char('s') | KeyCode::Char('S') => self.open_settings(),
             _ => {}
+        }
+    }
+
+    fn open_settings(&mut self) {
+        let Some(path) = &self.config_path else {
+            self.message = Some("caminho de configuração indisponível".to_string());
+            return;
+        };
+        match Config::load(path) {
+            Ok(config) => {
+                self.settings = Some(SettingsState {
+                    config,
+                    selected: 0,
+                    editing: None,
+                    message: None,
+                });
+                self.message = None;
+            }
+            Err(error) => self.message = Some(error.to_string()),
+        }
+    }
+
+    fn handle_settings_key(&mut self, key: KeyEvent) {
+        let Some(settings) = self.settings.as_mut() else {
+            return;
+        };
+        if settings.editing.is_some() {
+            match key.code {
+                KeyCode::Enter => self.commit_settings_edit(),
+                KeyCode::Esc => {
+                    settings.editing = None;
+                    settings.message = None;
+                }
+                KeyCode::Backspace => {
+                    if let Some(input) = &mut settings.editing {
+                        input.pop();
+                    }
+                }
+                KeyCode::Char(character)
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
+                    if let Some(input) = &mut settings.editing {
+                        input.push(character);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+            return;
+        }
+        match key.code {
+            KeyCode::Up => settings.selected = settings.selected.saturating_sub(1),
+            KeyCode::Down => {
+                settings.selected = (settings.selected + 1).min(SETTINGS_FIELDS.len() - 1);
+            }
+            KeyCode::Enter => {
+                let field = SETTINGS_FIELDS[settings.selected];
+                settings.editing = Some(field.raw_value(&settings.config));
+                settings.message = None;
+            }
+            KeyCode::Esc | KeyCode::Char('s') | KeyCode::Char('S') => {
+                self.settings = None;
+            }
+            KeyCode::Char('q') | KeyCode::Char('Q') => self.running = false,
+            _ => {}
+        }
+    }
+
+    fn commit_settings_edit(&mut self) {
+        let path = self.config_path.clone();
+        let Some(settings) = self.settings.as_mut() else {
+            return;
+        };
+        let Some(input) = settings.editing.clone() else {
+            return;
+        };
+        let field = SETTINGS_FIELDS[settings.selected];
+        let mut candidate = settings.config.clone();
+        if let Err(error) = candidate.set(field.key(), &input) {
+            settings.message = Some(error.to_string());
+            return;
+        }
+        let Some(path) = path else {
+            settings.message = Some("caminho de configuração indisponível".to_string());
+            return;
+        };
+        match candidate.save(&path) {
+            Ok(()) => {
+                settings.config = candidate;
+                settings.editing = None;
+                settings.message =
+                    Some("configuração salva; vale para a próxima sessão".to_string());
+            }
+            Err(error) => settings.message = Some(error.to_string()),
         }
     }
 
@@ -252,6 +432,10 @@ impl<B: TuiBackend> TuiApp<B> {
             frame.render_widget(Paragraph::new(text).wrap(Wrap { trim: true }), area);
             return;
         }
+        if self.settings.is_some() {
+            self.draw_settings(frame, area);
+            return;
+        }
 
         let block = Block::bordered().title(" blackoutty ");
         let inner = block.inner(area);
@@ -344,14 +528,87 @@ impl<B: TuiBackend> TuiApp<B> {
         } else {
             let first = match self.status.as_ref().map(|status| status.phase) {
                 Some(Phase::Idle | Phase::BreakCompleted(_)) => {
-                    "Space: iniciar  E: tarefa  R: cancelar"
+                    "Space: iniciar  E: tarefa  R: cancelar  S: settings"
                 }
-                Some(Phase::Working) => "Space: pausar  R: cancelar",
-                Some(Phase::Paused) => "Space: retomar  E: tarefa  R: cancelar",
-                Some(Phase::Break(_)) => "R: cancelar",
-                None => "aguardando instância",
+                Some(Phase::Working) => "Space: pausar  R: cancelar  S: settings",
+                Some(Phase::Paused) => "Space: retomar  E: tarefa  R: cancelar  S: settings",
+                Some(Phase::Break(_)) => "R: cancelar  S: settings",
+                None => "S: settings",
             };
             vec![Line::from(first), Line::from("Q/Ctrl+C: sair")]
+        };
+        frame.render_widget(Paragraph::new(footer_lines), footer_area);
+    }
+
+    fn draw_settings(&self, frame: &mut Frame, area: ratatui::layout::Rect) {
+        let Some(settings) = &self.settings else {
+            return;
+        };
+        let block = Block::bordered().title(" blackoutty — settings ");
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let [body_area, footer_area] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
+
+        let extra_lines =
+            usize::from(settings.editing.is_some()) + usize::from(settings.message.is_some());
+        let available = body_area.height as usize;
+        let visible_fields = available
+            .saturating_sub(extra_lines)
+            .clamp(1, SETTINGS_FIELDS.len());
+        let start = if settings.selected >= visible_fields {
+            settings.selected + 1 - visible_fields
+        } else {
+            0
+        };
+        let end = (start + visible_fields).min(SETTINGS_FIELDS.len());
+
+        let mut lines = Vec::new();
+        for (index, field) in SETTINGS_FIELDS.iter().enumerate().take(end).skip(start) {
+            let selected = index == settings.selected;
+            let style = if selected {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let marker = if selected { "> " } else { "  " };
+            lines.push(Line::from(vec![
+                Span::styled(format!("{marker}{}: ", field.key()), style),
+                Span::styled(field.display_value(&settings.config), style),
+            ]));
+        }
+        if let Some(input) = &settings.editing {
+            let field = SETTINGS_FIELDS[settings.selected];
+            let shown = if field.is_secret() {
+                mask_secret(input)
+            } else {
+                display_text(input)
+            };
+            lines.push(Line::from(Span::styled(
+                format!("editando {}: {shown}_", field.key()),
+                Style::default().fg(Color::Cyan),
+            )));
+        }
+        if let Some(message) = &settings.message {
+            lines.push(Line::from(Span::styled(
+                format!("aviso: {}", display_text(message)),
+                Style::default().fg(Color::Yellow),
+            )));
+        }
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
+
+        let footer_lines = if settings.editing.is_some() {
+            vec![
+                Line::from("Enter: salvar  Esc: cancelar"),
+                Line::from("Q/Ctrl+C: sair"),
+            ]
+        } else {
+            vec![
+                Line::from("Up/Down: selecionar  Enter: editar"),
+                Line::from("Esc/S: voltar  Q/Ctrl+C: sair"),
+            ]
         };
         frame.render_widget(Paragraph::new(footer_lines), footer_area);
     }
@@ -372,7 +629,7 @@ pub async fn run_tui() -> color_eyre::Result<()> {
         .map_err(|error| color_eyre::eyre::eyre!("{error}"))?;
     let config_path = default_config_path().map_err(|error| color_eyre::eyre::eyre!("{error}"))?;
     let config = Config::load(&config_path).map_err(|error| color_eyre::eyre::eyre!("{error}"))?;
-    let mut app = TuiApp::new(backend, config);
+    let mut app = TuiApp::new(backend, config).with_config_path(config_path);
     app.refresh();
 
     let mut terminal = ratatui::init();
@@ -442,6 +699,10 @@ fn display_text(value: &str) -> String {
             }
         })
         .collect()
+}
+
+fn mask_secret(value: &str) -> String {
+    "*".repeat(value.chars().count())
 }
 
 #[cfg(test)]
@@ -881,5 +1142,232 @@ mod tests {
         assert_eq!(cycle_dots(0, 0), "○ (0/1)");
         assert_eq!(cycle_dots(3, 4), "●●●○ (3/4)");
         assert_eq!(cycle_dots(5, 25), "5/25");
+    }
+
+    fn temp_config(label: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "blackoutty-tui-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config")
+    }
+
+    fn cleanup_config(path: &std::path::Path) {
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    fn settings_app(path: &std::path::Path, active: Config) -> TuiApp<FakeBackend> {
+        TuiApp::new(FakeBackend::new(Ok(snapshot(Phase::Idle))), active)
+            .with_config_path(path.to_path_buf())
+    }
+
+    fn clear_and_type(app: &mut TuiApp<FakeBackend>, len: usize, text: &str) {
+        for _ in 0..len {
+            app.handle_key(key(KeyCode::Backspace));
+        }
+        for character in text.chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+    }
+
+    #[test]
+    fn settings_screen_lists_fields_and_masks_existing_token() {
+        let path = temp_config("mask");
+        let secret = "segredo-super-secreto";
+        std::fs::write(
+            &path,
+            format!(
+                "work = 25\nbreak = 5\nlong_break = 10\nlong_break_every = 4\nsound = true\nsp_token = {secret}\n"
+            ),
+        )
+        .unwrap();
+        let mut app = settings_app(&path, config());
+        app.handle_key(key(KeyCode::Char('s')));
+        assert!(app.settings.is_some());
+        let screen = render(&app, 80, 20);
+        for expected in [
+            "blackoutty — settings",
+            "work: 25",
+            "break: 5",
+            "long_break: 10",
+            "long_break_every: 4",
+            "sound: true",
+            "sp_token: ",
+            "Esc/S: voltar",
+        ] {
+            assert!(screen.contains(expected), "faltou {expected:?}:\n{screen}");
+        }
+        assert!(screen.contains(&mask_secret(secret)), "tela:\n{screen}");
+        assert!(!screen.contains(secret), "tela:\n{screen}");
+        cleanup_config(&path);
+    }
+
+    #[test]
+    fn settings_edit_saves_values_without_changing_active_session() {
+        let path = temp_config("edit");
+        std::fs::write(
+            &path,
+            "work = 25\nbreak = 5\nlong_break = 0\nlong_break_every = 4\nsound = true\nsp_token = \n",
+        )
+        .unwrap();
+        let active = config();
+        let mut app = settings_app(&path, active.clone());
+        app.handle_key(key(KeyCode::Char('s')));
+        app.handle_key(key(KeyCode::Enter));
+        clear_and_type(&mut app, 2, "40");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(Config::load(&path).unwrap().work_minutes, 40);
+        assert_eq!(app.config, active);
+        assert_eq!(
+            app.settings.as_ref().unwrap().message.as_deref(),
+            Some("configuração salva; vale para a próxima sessão")
+        );
+
+        for _ in 0..4 {
+            app.handle_key(key(KeyCode::Down));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        clear_and_type(&mut app, 4, "false");
+        app.handle_key(key(KeyCode::Enter));
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.work_minutes, 40);
+        assert!(!loaded.sound);
+        assert!(app.config.sound);
+        let screen = render(&app, 80, 20);
+        assert!(screen.contains("sound: false"), "tela:\n{screen}");
+        assert!(screen.contains("configuração salva"), "tela:\n{screen}");
+
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.settings.is_none());
+        assert!(app.is_running());
+        app.handle_key(key(KeyCode::Char('s')));
+        assert!(app.settings.is_some());
+        app.handle_key(key(KeyCode::Char('S')));
+        assert!(app.settings.is_none());
+        app.handle_key(key(KeyCode::Char('s')));
+        app.handle_key(key(KeyCode::Char('Q')));
+        assert!(!app.is_running());
+        cleanup_config(&path);
+    }
+
+    #[test]
+    fn settings_invalid_value_keeps_old_config_and_file() {
+        let path = temp_config("invalid");
+        let original = "work = 25\nbreak = 5\nlong_break = 0\nlong_break_every = 4\nsound = true\nsp_token = \n";
+        std::fs::write(&path, original).unwrap();
+        let mut app = settings_app(&path, config());
+        app.handle_key(key(KeyCode::Char('s')));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Enter));
+        clear_and_type(&mut app, 1, "0");
+        app.handle_key(key(KeyCode::Enter));
+        let settings = app.settings.as_ref().unwrap();
+        assert!(settings.editing.is_some());
+        assert_eq!(settings.config.break_minutes, 5);
+        assert!(
+            settings
+                .message
+                .as_deref()
+                .unwrap()
+                .contains("break deve ser maior que zero")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let screen = render(&app, 80, 20);
+        assert!(screen.contains("aviso:"), "tela:\n{screen}");
+
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.settings.as_ref().unwrap().editing.is_none());
+        assert!(app.settings.is_some());
+        cleanup_config(&path);
+    }
+
+    #[test]
+    fn settings_token_is_masked_while_typing_and_never_leaks_in_errors() {
+        let path = temp_config("token");
+        std::fs::write(
+            &path,
+            "work = 25\nbreak = 5\nlong_break = 0\nlong_break_every = 4\nsound = true\nsp_token = \n",
+        )
+        .unwrap();
+        let mut app = settings_app(&path, config());
+        app.handle_key(key(KeyCode::Char('s')));
+        for _ in 0..5 {
+            app.handle_key(key(KeyCode::Down));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        let secret = "segredo-secreto";
+        for character in secret.chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        let screen = render(&app, 80, 20);
+        assert!(
+            screen.contains(&format!("editando sp_token: {}_", mask_secret(secret))),
+            "tela:\n{screen}"
+        );
+        assert!(!screen.contains(secret), "tela:\n{screen}");
+        app.handle_key(key(KeyCode::Enter));
+        let loaded = Config::load(&path).unwrap();
+        assert_eq!(loaded.sp_token.as_deref(), Some(secret));
+        let screen = render(&app, 80, 20);
+        assert!(!screen.contains(secret), "tela:\n{screen}");
+        assert!(
+            screen.contains("sp_token: ***************"),
+            "tela:\n{screen}"
+        );
+
+        app.handle_key(key(KeyCode::Enter));
+        let invalid = "segredo\x07x";
+        clear_and_type(&mut app, secret.chars().count(), invalid);
+        app.handle_key(key(KeyCode::Enter));
+        let settings = app.settings.as_ref().unwrap();
+        assert!(settings.editing.is_some());
+        assert!(settings.message.is_some());
+        let screen = render(&app, 80, 20);
+        assert!(!screen.contains("segredo"), "tela:\n{screen}");
+        assert_eq!(
+            Config::load(&path).unwrap().sp_token.as_deref(),
+            Some(secret)
+        );
+
+        clear_and_type(&mut app, invalid.chars().count(), "outro");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            Config::load(&path).unwrap().sp_token.as_deref(),
+            Some("outro")
+        );
+
+        app.handle_key(key(KeyCode::Enter));
+        clear_and_type(&mut app, "outro".chars().count(), "");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(Config::load(&path).unwrap().sp_token, None);
+        cleanup_config(&path);
+    }
+
+    #[test]
+    fn settings_keeps_selected_field_and_edit_visible_on_small_terminal() {
+        let path = temp_config("small");
+        std::fs::write(
+            &path,
+            "work = 25\nbreak = 5\nlong_break = 0\nlong_break_every = 4\nsound = true\nsp_token = \n",
+        )
+        .unwrap();
+        let mut app = settings_app(&path, config());
+        app.handle_key(key(KeyCode::Char('s')));
+        for _ in 0..5 {
+            app.handle_key(key(KeyCode::Down));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        app.handle_key(key(KeyCode::Char('x')));
+        let screen = render(&app, 40, 10);
+        assert!(screen.contains("sp_token"), "tela:\n{screen}");
+        assert!(screen.contains("editando sp_token: *_"), "tela:\n{screen}");
+        assert!(screen.contains("Enter: salvar"), "tela:\n{screen}");
+        assert!(!screen.contains("work: 25"), "tela:\n{screen}");
+        cleanup_config(&path);
     }
 }
