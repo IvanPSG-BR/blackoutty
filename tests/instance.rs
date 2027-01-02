@@ -558,6 +558,42 @@ fn status_json_reports_running_state_and_config_changes_only_next_session() {
 }
 
 #[test]
+fn edit_task_changes_task_only_in_allowed_states() {
+    let env = TempEnv::new("edit-task");
+    let endpoint_path = env.endpoint_path();
+    let mut server = ChildGuard::spawn(env.command(&["--serve-instance"]));
+    wait_for_endpoint(&endpoint_path);
+    let mut client = InstanceClient::connect(&endpoint_path).unwrap().unwrap();
+    client.attach().unwrap();
+
+    client.edit_task(Some("tarefa nova")).unwrap();
+    assert_eq!(
+        client.status().unwrap().task.as_deref(),
+        Some("tarefa nova")
+    );
+    client.edit_task(None).unwrap();
+    assert_eq!(client.status().unwrap().task, None);
+    client.edit_task(Some("foco")).unwrap();
+
+    assert!(
+        env.run(&["start", "--work", "1", "--no-suspend"])
+            .status
+            .success()
+    );
+    let error = client.edit_task(Some("outra")).unwrap_err().to_string();
+    assert!(
+        error.contains("tarefa não pode ser editada"),
+        "erro: {error}"
+    );
+    assert_eq!(client.status().unwrap().task.as_deref(), Some("foco"));
+
+    assert!(env.run(&["cancel"]).status.success());
+    client.shutdown().unwrap();
+    assert!(server.wait_until_exit(Duration::from_secs(2)));
+    wait_for_endpoint_removal(&endpoint_path);
+}
+
+#[test]
 fn state_events_are_persisted_and_restored() {
     let env = TempEnv::new("restore");
     let state_dir = env.data.join("blackoutty");

@@ -43,6 +43,7 @@ pub struct StatusSnapshot {
     pub suspend: bool,
     pub suspend_error: Option<String>,
     pub woke_early: bool,
+    pub sound_failures: u64,
 }
 
 pub fn phase_wire(phase: Phase) -> &'static str {
@@ -107,6 +108,10 @@ impl StatusSnapshot {
                 self.suspend_error.clone().unwrap_or_default(),
             ),
             ("woke_early".to_string(), self.woke_early.to_string()),
+            (
+                "sound_failures".to_string(),
+                self.sound_failures.to_string(),
+            ),
         ]
     }
 
@@ -168,6 +173,12 @@ impl StatusSnapshot {
             "false" => false,
             other => return Err(IpcError::Protocol(format!("despertar inválido: {other}"))),
         };
+        let sound_failures = match field("sound_failures")? {
+            Some(value) => value
+                .parse::<u64>()
+                .map_err(|_| IpcError::Protocol("falhas de som inválidas".into()))?,
+            None => 0,
+        };
         Ok(Self {
             phase,
             remaining_secs,
@@ -178,6 +189,7 @@ impl StatusSnapshot {
             suspend,
             suspend_error,
             woke_early,
+            sound_failures,
         })
     }
 }
@@ -241,6 +253,11 @@ impl InstanceClient {
         Ok(())
     }
 
+    pub fn edit_task(&mut self, task: Option<&str>) -> Result<(), IpcError> {
+        self.inner.request_ok("EDIT_TASK", &[task.unwrap_or("")])?;
+        Ok(())
+    }
+
     pub fn attach(&mut self) -> Result<(), IpcError> {
         self.inner.request_ok("ATTACH", &[])?;
         Ok(())
@@ -265,6 +282,7 @@ struct ServiceState<E: Environment> {
     sound: Arc<dyn SoundPlayer>,
     suspender: Arc<dyn SuspendBackend>,
     sound_enabled: bool,
+    sound_failures: u64,
     attached: usize,
     connections: usize,
     shutdown: bool,
@@ -279,7 +297,9 @@ impl<E: Environment> ServiceState<E> {
                     Event::WorkFinished => 1,
                     Event::BreakFinished(_) => 3,
                 };
-                let _ = self.sound.play(count);
+                if self.sound.play(count).is_err() {
+                    self.sound_failures = self.sound_failures.saturating_add(1);
+                }
             }
         }
         if let Some(deadline) = self.cycle.pending_suspend() {
@@ -321,6 +341,12 @@ impl<E: Environment> ServiceState<E> {
         self.cycle.cancel().map_err(|error| error.to_string())
     }
 
+    fn edit_task(&mut self, task: Option<String>) -> Result<(), String> {
+        self.cycle
+            .edit_task(task)
+            .map_err(|error| error.to_string())
+    }
+
     fn persist(&self) {
         let _ = PersistedState::from_cycle(&self.cycle).save(&self.state_path);
     }
@@ -339,6 +365,7 @@ impl<E: Environment> ServiceState<E> {
             suspend: !self.cycle.no_suspend(),
             suspend_error: self.cycle.break_error().map(str::to_string),
             woke_early: self.cycle.woke_early(),
+            sound_failures: self.sound_failures,
         }
     }
 }
@@ -416,6 +443,7 @@ pub async fn serve_instance() -> Result<(), Box<dyn std::error::Error + Send + S
         sound: Arc::new(SystemSound),
         suspender: Arc::new(SystemSuspender::new()),
         sound_enabled: false,
+        sound_failures: 0,
         attached: 0,
         connections: 0,
         shutdown: false,
@@ -612,6 +640,22 @@ async fn handle_connection(
                     Err(message) => format_err(&message),
                 }
             }
+            "EDIT_TASK" => {
+                if args.len() != 1 {
+                    format_err("argumentos inválidos para edit_task")
+                } else {
+                    let mut service = state.lock().await;
+                    let task = if args[0].is_empty() {
+                        None
+                    } else {
+                        Some(args[0].clone())
+                    };
+                    match service.edit_task(task) {
+                        Ok(()) => "OK\n".to_string(),
+                        Err(message) => format_err(&message),
+                    }
+                }
+            }
             "ATTACH" if args.is_empty() => {
                 if !attached {
                     state.lock().await.attached += 1;
@@ -738,9 +782,19 @@ mod tests {
             suspend: false,
             suspend_error: Some("sem permissão".to_string()),
             woke_early: true,
+            sound_failures: 3,
         };
         let fields = snapshot.to_fields();
         assert_eq!(StatusSnapshot::from_fields(&fields).unwrap(), snapshot);
+        let legacy: Fields = fields
+            .iter()
+            .filter(|(key, _)| key != "sound_failures")
+            .cloned()
+            .collect();
+        assert_eq!(
+            StatusSnapshot::from_fields(&legacy).unwrap().sound_failures,
+            0
+        );
         let cloneless = StatusSnapshot {
             phase: Phase::Idle,
             remaining_secs: None,
@@ -751,6 +805,7 @@ mod tests {
             suspend: true,
             suspend_error: None,
             woke_early: false,
+            sound_failures: 0,
         };
         assert_eq!(
             StatusSnapshot::from_fields(&cloneless.to_fields()).unwrap(),
@@ -779,6 +834,7 @@ mod tests {
             suspend: true,
             suspend_error: None,
             woke_early: false,
+            sound_failures: 0,
         });
         assert!(text.contains("fonte: normal"));
         assert!(text.contains("fase: trabalhando"));
@@ -803,6 +859,7 @@ mod tests {
             suspend: true,
             suspend_error: Some("permissão insuficiente".to_string()),
             woke_early: true,
+            sound_failures: 0,
         };
         let text = format_status(&snapshot);
         assert!(text.contains("erro de suspensão: permissão insuficiente"));
@@ -824,6 +881,7 @@ mod tests {
             suspend: false,
             suspend_error: Some("a\"b".to_string()),
             woke_early: false,
+            sound_failures: 0,
         };
         let text = format_status_json(&snapshot);
         assert!(text.contains("\"running\":true"));
@@ -881,6 +939,7 @@ mod tests {
             sound,
             suspender,
             sound_enabled: true,
+            sound_failures: 0,
             attached: 0,
             connections: 0,
             shutdown: false,
@@ -933,6 +992,7 @@ mod tests {
             sound,
             suspender,
             sound_enabled: false,
+            sound_failures: 0,
             attached: 0,
             connections: 0,
             shutdown: false,
@@ -1129,6 +1189,7 @@ mod tests {
         assert_eq!(snapshot.works_in_cycle, 1);
         assert_eq!(snapshot.daily, 1);
         assert_eq!(snapshot.total, 1);
+        assert_eq!(snapshot.sound_failures, 2);
         let loaded = PersistedState::load(&failing.state_path, day).unwrap();
         assert_eq!(loaded.daily, 1);
         assert_eq!(loaded.total, 1);
@@ -1293,6 +1354,38 @@ mod tests {
         assert_eq!(state.tick(), vec![Event::BreakFinished(BreakKind::Short)]);
         assert_eq!(fake.calls(), vec![1, 3]);
         assert!(suspend.calls().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn service_edit_task_respects_allowed_phases() {
+        let day = LocalDate::new(2026, 12, 28);
+        let env = FakeEnvironment::new(UNIX_EPOCH, day);
+        let dir = temp_root("edit-task");
+        write_config(
+            &dir,
+            "work = 1\nbreak = 1\nlong_break = 0\nlong_break_every = 4\nsound = true\n",
+        );
+        let fake = Arc::new(FakeSound::new());
+        let sound: Arc<dyn SoundPlayer> = fake.clone();
+        let mut state = make_service(env, Cycle::new(day), &dir, sound);
+
+        state.edit_task(Some("ocioso".to_string())).unwrap();
+        assert_eq!(state.snapshot().task.as_deref(), Some("ocioso"));
+        state
+            .start(StartOptions {
+                no_suspend: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let error = state.edit_task(Some("durante".to_string())).unwrap_err();
+        assert!(error.contains("não pode ser editada"));
+        assert_eq!(state.snapshot().task.as_deref(), Some("ocioso"));
+        state.pause().unwrap();
+        state.edit_task(Some("pausado".to_string())).unwrap();
+        assert_eq!(state.snapshot().task.as_deref(), Some("pausado"));
+        state.edit_task(None).unwrap();
+        assert_eq!(state.snapshot().task, None);
         fs::remove_dir_all(dir).unwrap();
     }
 

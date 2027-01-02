@@ -2,18 +2,18 @@
 
 ## Estado atual
 
-- Marco atual: Marco 3 — Pausa forçada concluído (branch `feature/marco-3`, a partir de `main` com PR #10 mesclado; PR #11 aberto)
-- Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes
-- Último slice revisado: 3.4 — integração do fluxo de pausa forçada na CLI/instância
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; regras de suspensão no ciclo com prazo de despertar, falha para contagem com erro, despertar automático/antecipado sem re-suspensão e `--no-suspend`; backend Linux de suspensão com alarme RTC, escolha `mem`/`freeze`, diagnóstico e testes em sysfs temporário; backend Windows com timer de despertar, privilégio de desligamento, diagnóstico e cross-check de compilação; integração da suspensão na instância com persistência antes de suspender, fallback para contagem com erro visível, status texto/JSON com erro e despertar antecipado e testes com fakes; 75 testes unitários e 12 de integração passam e gate limpo.
+- Marco atual: Marco 4 — TUI concluído (branch `feature/marco-4`, a partir de `main` com PR #11 mesclado; PR #12 aberto)
+- Status: Marcos 0, 1, 2, 3 e 4 concluídos; demais marcos pendentes
+- Último slice revisado: 4.3 — tela de settings da TUI
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; regras de suspensão no ciclo com prazo de despertar, falha para contagem com erro, despertar automático/antecipado sem re-suspensão e `--no-suspend`; backend Linux de suspensão com alarme RTC, escolha `mem`/`freeze`, diagnóstico e testes em sysfs temporário; backend Windows com timer de despertar, privilégio de desligamento, diagnóstico e cross-check de compilação; integração da suspensão na instância com persistência antes de suspender, fallback para contagem com erro visível, status texto/JSON com erro e despertar antecipado e testes com fakes; TUI principal conectada à instância com atualização ao vivo, exibição de fase/timer/tarefa/ciclo/pausa concluída/despertar antecipado/erros de suspensão, terminal pequeno e desconexão sem encerrar sessão; controles da TUI com Space/E/R/Q/Ctrl+C, edição de tarefa nos estados permitidos, `EDIT_TASK` no IPC, contador de falhas de áudio com fallback BEL e testes; tela de settings com `S`, navegação e edição validada das seis chaves, token mascarado em exibição/digitação/mensagens, gravação atômica sem afetar a sessão ativa e testes; 96 testes unitários e 13 de integração passam, gate Linux + cross Windows limpo e checagem em PTY registrada.
 
 ## Próximo marco
 
-Marco 4 — TUI (aguardando início após o PR do Marco 3). Detalhar o primeiro slice no início do próximo marco.
+Marco 5 — Super Productivity (aguardando início após o PR do Marco 4). Detalhar o primeiro slice no início do próximo marco.
 
 ## Roadmap aprovado
 
-Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes.
+Status: Marcos 0, 1, 2, 3 e 4 concluídos; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
@@ -38,9 +38,9 @@ Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes.
 - [x] 3.4 Integração do fluxo de pausa forçada na CLI/instância: `--no-suspend`, fallback, relato de estado/erro de suspensão e sons 1/3 conforme o caso
 
 ### Marco 4 — TUI
-- [ ] 4.1 TUI principal conectada à instância: fase, timer, tarefa, pontos do ciclo, pausa concluída/despertar antecipado, erros e atualização ao vivo
-- [ ] 4.2 Controles da TUI: `Space`, edição de tarefa com `E`, cancelamento com `R`, fechamento com `Q`/`Ctrl+C` sem encerrar sessão e fallback BEL quando o áudio falhar
-- [ ] 4.3 Tela de settings: mesmas chaves da configuração, validação, token mascarado e efeito na próxima sessão
+- [x] 4.1 TUI principal conectada à instância: fase, timer, tarefa, pontos do ciclo, pausa concluída/despertar antecipado, erros e atualização ao vivo
+- [x] 4.2 Controles da TUI: `Space`, edição de tarefa com `E`, cancelamento com `R`, fechamento com `Q`/`Ctrl+C` sem encerrar sessão e fallback BEL quando o áudio falhar
+- [x] 4.3 Tela de settings: mesmas chaves da configuração, validação, token mascarado e efeito na próxima sessão
 
 ### Marco 5 — Super Productivity
 - [ ] 5.1 Cliente somente leitura da API local do SP: leitura do Focus Mode, tratamento de conexão/token inválido e novas tentativas
@@ -73,6 +73,7 @@ Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes.
 - Despertar antecipado não toca aviso ao acordar; o tempo restante da pausa continua em contagem e, ao fim, a pausa conclui com os 3 avisos.
 - Falha de suspensão vira contagem regressiva com erro visível na fase de pausa; o erro some quando a pausa conclui ou é cancelada.
 - Falhas recorrentes só no CI Windows vinham de validar apenas Linux localmente; o método em `AGENTS.md` agora exige revisão de portabilidade Windows, clippy do target Windows, testes neutros de resolução/lock/stdio e confirmação do job Windows antes de encerrar o marco.
+- A tela de settings da TUI lê e grava o arquivo de configuração diretamente, mantendo a configuração ativa da TUI separada; o novo valor só vale para a próxima sessão.
 
 ## Bloqueios
 
