@@ -9,7 +9,8 @@ use ratatui::widgets::{Block, Paragraph, Wrap};
 use ratatui::{DefaultTerminal, Frame};
 
 use crate::config::{Config, default_config_path};
-use crate::instance::{InstanceClient, StatusSnapshot, phase_label};
+use crate::cycle::Phase;
+use crate::instance::{InstanceClient, StartRequest, StatusSnapshot, phase_label};
 use crate::ipc::default_instance_path;
 
 const REFRESH_INTERVAL: Duration = Duration::from_millis(250);
@@ -18,6 +19,11 @@ const MIN_HEIGHT: u16 = 10;
 
 pub trait TuiBackend {
     fn status(&mut self) -> Result<StatusSnapshot, String>;
+    fn start(&mut self) -> Result<(), String>;
+    fn pause(&mut self) -> Result<(), String>;
+    fn resume(&mut self) -> Result<(), String>;
+    fn cancel(&mut self) -> Result<(), String>;
+    fn edit_task(&mut self, task: Option<&str>) -> Result<(), String>;
     fn detach(&mut self);
 }
 
@@ -42,6 +48,30 @@ impl TuiBackend for InstanceBackend {
         self.client.status().map_err(|error| error.to_string())
     }
 
+    fn start(&mut self) -> Result<(), String> {
+        self.client
+            .start(&StartRequest::default())
+            .map_err(|error| error.to_string())
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        self.client.pause().map_err(|error| error.to_string())
+    }
+
+    fn resume(&mut self) -> Result<(), String> {
+        self.client.resume().map_err(|error| error.to_string())
+    }
+
+    fn cancel(&mut self) -> Result<(), String> {
+        self.client.cancel().map_err(|error| error.to_string())
+    }
+
+    fn edit_task(&mut self, task: Option<&str>) -> Result<(), String> {
+        self.client
+            .edit_task(task)
+            .map_err(|error| error.to_string())
+    }
+
     fn detach(&mut self) {
         let _ = self.client.detach();
     }
@@ -52,6 +82,10 @@ pub struct TuiApp<B: TuiBackend> {
     status: Option<StatusSnapshot>,
     config: Config,
     connection_error: Option<String>,
+    message: Option<String>,
+    editing_task: Option<String>,
+    last_sound_failures: Option<u64>,
+    pending_bells: u32,
     running: bool,
 }
 
@@ -62,6 +96,10 @@ impl<B: TuiBackend> TuiApp<B> {
             status: None,
             config,
             connection_error: None,
+            message: None,
+            editing_task: None,
+            last_sound_failures: None,
+            pending_bells: 0,
             running: true,
         }
     }
@@ -69,6 +107,13 @@ impl<B: TuiBackend> TuiApp<B> {
     pub fn refresh(&mut self) {
         match self.backend.status() {
             Ok(snapshot) => {
+                if let Some(previous) = self.last_sound_failures
+                    && snapshot.sound_failures > previous
+                {
+                    let delta = (snapshot.sound_failures - previous).min(u64::from(u32::MAX));
+                    self.pending_bells = self.pending_bells.saturating_add(delta as u32);
+                }
+                self.last_sound_failures = Some(snapshot.sound_failures);
                 self.status = Some(snapshot);
                 self.connection_error = None;
             }
@@ -80,11 +125,116 @@ impl<B: TuiBackend> TuiApp<B> {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) {
-        match (key.modifiers, key.code) {
-            (KeyModifiers::CONTROL, KeyCode::Char('c') | KeyCode::Char('C'))
-            | (_, KeyCode::Char('q') | KeyCode::Char('Q')) => self.running = false,
+        if matches!(
+            (key.modifiers, key.code),
+            (
+                KeyModifiers::CONTROL,
+                KeyCode::Char('c') | KeyCode::Char('C')
+            )
+        ) {
+            self.running = false;
+            return;
+        }
+        if self.editing_task.is_some() {
+            self.handle_task_edit_key(key);
+            return;
+        }
+        if !matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) {
+            return;
+        }
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Char('Q') => self.running = false,
+            KeyCode::Char(' ') => self.handle_space(),
+            KeyCode::Char('e') | KeyCode::Char('E') => self.begin_task_edit(),
+            KeyCode::Char('r') | KeyCode::Char('R') => self.cancel_session(),
             _ => {}
         }
+    }
+
+    fn handle_space(&mut self) {
+        let Some(status) = &self.status else {
+            self.message = Some("sem estado da instância".to_string());
+            return;
+        };
+        let result = match status.phase {
+            Phase::Idle | Phase::BreakCompleted(_) => self.backend.start(),
+            Phase::Working => self.backend.pause(),
+            Phase::Paused => self.backend.resume(),
+            Phase::Break(_) => {
+                self.message = Some("pausa em andamento".to_string());
+                return;
+            }
+        };
+        self.apply_action(result);
+    }
+
+    fn begin_task_edit(&mut self) {
+        let Some(status) = &self.status else {
+            self.message = Some("sem estado da instância".to_string());
+            return;
+        };
+        if !task_editable(status.phase) {
+            self.message = Some("tarefa não pode ser editada neste estado".to_string());
+            return;
+        }
+        self.editing_task = Some(status.task.clone().unwrap_or_default());
+        self.message = None;
+    }
+
+    fn handle_task_edit_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Enter => self.commit_task_edit(),
+            KeyCode::Esc => {
+                self.editing_task = None;
+                self.message = None;
+            }
+            KeyCode::Backspace => {
+                if let Some(input) = &mut self.editing_task {
+                    input.pop();
+                }
+            }
+            KeyCode::Char(character)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                if let Some(input) = &mut self.editing_task {
+                    input.push(character);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn commit_task_edit(&mut self) {
+        let Some(input) = self.editing_task.take() else {
+            return;
+        };
+        let task = if input.is_empty() { None } else { Some(input) };
+        let result = self.backend.edit_task(task.as_deref());
+        self.apply_action(result);
+    }
+
+    fn cancel_session(&mut self) {
+        if self.status.is_none() {
+            self.message = Some("sem estado da instância".to_string());
+            return;
+        }
+        let result = self.backend.cancel();
+        self.apply_action(result);
+    }
+
+    fn apply_action(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.message = None,
+            Err(error) => self.message = Some(error),
+        }
+    }
+
+    pub fn drain_bells(&mut self) -> u32 {
+        let pending = self.pending_bells;
+        self.pending_bells = 0;
+        pending
     }
 
     pub fn is_running(&self) -> bool {
@@ -107,7 +257,7 @@ impl<B: TuiBackend> TuiApp<B> {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let [body_area, footer_area] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(inner);
+            Layout::vertical([Constraint::Min(0), Constraint::Length(2)]).areas(inner);
 
         let mut lines = Vec::new();
         if let Some(error) = &self.connection_error {
@@ -169,14 +319,49 @@ impl<B: TuiBackend> TuiApp<B> {
                 )));
             }
         }
+        if let Some(input) = &self.editing_task {
+            lines.push(Line::from(Span::styled(
+                format!("tarefa (editando): {}_", display_text(input)),
+                Style::default().fg(Color::Cyan),
+            )));
+        }
+        if let Some(message) = &self.message {
+            lines.push(Line::from(Span::styled(
+                format!("aviso: {}", display_text(message)),
+                Style::default().fg(Color::Yellow),
+            )));
+        }
         if self.connection_error.is_none() && self.status.is_none() {
             lines.push(Line::from("conectando à instância..."));
         }
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
 
-        let footer = Line::from("Q sair");
-        frame.render_widget(Paragraph::new(footer), footer_area);
+        let footer_lines = if self.editing_task.is_some() {
+            vec![
+                Line::from("Enter: salvar  Esc: cancelar"),
+                Line::from("Q/Ctrl+C: sair"),
+            ]
+        } else {
+            let first = match self.status.as_ref().map(|status| status.phase) {
+                Some(Phase::Idle | Phase::BreakCompleted(_)) => {
+                    "Space: iniciar  E: tarefa  R: cancelar"
+                }
+                Some(Phase::Working) => "Space: pausar  R: cancelar",
+                Some(Phase::Paused) => "Space: retomar  E: tarefa  R: cancelar",
+                Some(Phase::Break(_)) => "R: cancelar",
+                None => "aguardando instância",
+            };
+            vec![Line::from(first), Line::from("Q/Ctrl+C: sair")]
+        };
+        frame.render_widget(Paragraph::new(footer_lines), footer_area);
     }
+}
+
+fn task_editable(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Idle | Phase::Paused | Phase::BreakCompleted(_)
+    )
 }
 
 pub async fn run_tui() -> color_eyre::Result<()> {
@@ -219,6 +404,9 @@ async fn run_loop<B: TuiBackend>(
         }
         if app.is_running() {
             app.refresh();
+        }
+        for _ in 0..app.drain_bells() {
+            let _ = crate::sound::terminal_bell();
         }
     }
     Ok(())
@@ -265,15 +453,22 @@ mod tests {
 
     struct FakeBackend {
         response: Result<StatusSnapshot, String>,
-        detaches: usize,
+        action_result: Result<(), String>,
+        calls: Vec<String>,
     }
 
     impl FakeBackend {
         fn new(response: Result<StatusSnapshot, String>) -> Self {
             Self {
                 response,
-                detaches: 0,
+                action_result: Ok(()),
+                calls: Vec::new(),
             }
+        }
+
+        fn failing_action(mut self, message: &str) -> Self {
+            self.action_result = Err(message.to_string());
+            self
         }
     }
 
@@ -282,8 +477,33 @@ mod tests {
             self.response.clone()
         }
 
+        fn start(&mut self) -> Result<(), String> {
+            self.calls.push("start".to_string());
+            self.action_result.clone()
+        }
+
+        fn pause(&mut self) -> Result<(), String> {
+            self.calls.push("pause".to_string());
+            self.action_result.clone()
+        }
+
+        fn resume(&mut self) -> Result<(), String> {
+            self.calls.push("resume".to_string());
+            self.action_result.clone()
+        }
+
+        fn cancel(&mut self) -> Result<(), String> {
+            self.calls.push("cancel".to_string());
+            self.action_result.clone()
+        }
+
+        fn edit_task(&mut self, task: Option<&str>) -> Result<(), String> {
+            self.calls.push(format!("edit_task:{}", task.unwrap_or("")));
+            self.action_result.clone()
+        }
+
         fn detach(&mut self) {
-            self.detaches += 1;
+            self.calls.push("detach".to_string());
         }
     }
 
@@ -298,6 +518,7 @@ mod tests {
             suspend: true,
             suspend_error: None,
             woke_early: false,
+            sound_failures: 0,
         }
     }
 
@@ -343,7 +564,11 @@ mod tests {
         );
         assert!(screen.contains("●●○○ (2/4)"), "tela:\n{screen}");
         assert!(screen.contains("suspensão: ligada"), "tela:\n{screen}");
-        assert!(screen.contains("Q sair"), "tela:\n{screen}");
+        assert!(screen.contains("Q/Ctrl+C: sair"), "tela:\n{screen}");
+        assert!(
+            screen.contains("Space: pausar  R: cancelar"),
+            "tela:\n{screen}"
+        );
     }
 
     #[test]
@@ -382,6 +607,21 @@ mod tests {
                     .pop_front()
                     .unwrap_or_else(|| Err("fim".into()))
             }
+            fn start(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn pause(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn resume(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn cancel(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn edit_task(&mut self, _task: Option<&str>) -> Result<(), String> {
+                Ok(())
+            }
             fn detach(&mut self) {}
         }
         let mut first = snapshot(Phase::Working);
@@ -416,12 +656,196 @@ mod tests {
         app.handle_key(key(KeyCode::Char('q')));
         assert!(!app.is_running());
         app.disconnect();
-        assert_eq!(app.backend.detaches, 1);
+        assert!(!app.backend.calls.contains(&"cancel".to_string()));
+        assert_eq!(app.backend.calls, vec!["detach"]);
 
         let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
         let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(Phase::Idle))), config());
         app.handle_key(ctrl_c);
         assert!(!app.is_running());
+        assert!(app.backend.calls.is_empty());
+    }
+
+    #[test]
+    fn space_maps_phase_to_cycle_command() {
+        let cases = [
+            (Phase::Idle, "start"),
+            (Phase::Working, "pause"),
+            (Phase::Paused, "resume"),
+            (Phase::Break(BreakKind::Short), ""),
+            (Phase::BreakCompleted(BreakKind::Long), "start"),
+        ];
+        for (phase, expected) in cases {
+            let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(phase))), config());
+            app.refresh();
+            app.handle_key(key(KeyCode::Char(' ')));
+            let calls = app.backend.calls.clone();
+            if expected.is_empty() {
+                assert!(calls.is_empty(), "fase {phase:?}: {calls:?}");
+                assert!(app.message.is_some());
+            } else {
+                assert_eq!(calls, vec![expected], "fase {phase:?}");
+                assert!(app.message.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn space_without_status_or_with_error_reports_message() {
+        let mut app = TuiApp::new(FakeBackend::new(Err("sem conexão".to_string())), config());
+        app.refresh();
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert!(app.backend.calls.is_empty());
+        assert_eq!(app.message.as_deref(), Some("sem estado da instância"));
+
+        let mut app = TuiApp::new(
+            FakeBackend::new(Ok(snapshot(Phase::Working))).failing_action("já existe"),
+            config(),
+        );
+        app.refresh();
+        app.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(app.message.as_deref(), Some("já existe"));
+        let screen = render(&app, 80, 20);
+        assert!(screen.contains("aviso: já existe"), "tela:\n{screen}");
+    }
+
+    #[test]
+    fn edit_task_only_opens_when_allowed_and_handles_text_input() {
+        for phase in [Phase::Working, Phase::Break(BreakKind::Short)] {
+            let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(phase))), config());
+            app.refresh();
+            app.handle_key(key(KeyCode::Char('e')));
+            assert!(app.editing_task.is_none(), "fase {phase:?}");
+            assert!(app.backend.calls.is_empty());
+            assert!(
+                app.message
+                    .as_deref()
+                    .unwrap()
+                    .contains("não pode ser editada")
+            );
+        }
+
+        for phase in [
+            Phase::Idle,
+            Phase::Paused,
+            Phase::BreakCompleted(BreakKind::Short),
+        ] {
+            let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(phase))), config());
+            app.refresh();
+            app.handle_key(key(KeyCode::Char('E')));
+            assert_eq!(app.editing_task.as_deref(), Some("escrever testes"));
+            app.handle_key(key(KeyCode::Char('q')));
+            app.handle_key(key(KeyCode::Char('r')));
+            assert!(app.is_running());
+            assert_eq!(app.editing_task.as_deref(), Some("escrever testesqr"));
+            app.handle_key(key(KeyCode::Esc));
+            assert!(app.editing_task.is_none());
+            assert!(app.backend.calls.is_empty());
+        }
+    }
+
+    #[test]
+    fn task_editor_saves_clears_and_cancels_without_global_shortcuts() {
+        let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(Phase::Paused))), config());
+        app.refresh();
+        app.handle_key(key(KeyCode::Char('e')));
+        for _ in 0.."escrever testes".len() {
+            app.handle_key(key(KeyCode::Backspace));
+        }
+        for character in "novo foco q r".chars() {
+            app.handle_key(key(KeyCode::Char(character)));
+        }
+        assert!(app.is_running());
+        let screen = render(&app, 80, 20);
+        assert!(
+            screen.contains("tarefa (editando): novo foco q r_"),
+            "tela:\n{screen}"
+        );
+        assert!(screen.contains("Enter: salvar  Esc: cancelar"));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.backend.calls, vec!["edit_task:novo foco q r"]);
+
+        app.handle_key(key(KeyCode::Char('e')));
+        for _ in 0.."escrever testes".len() {
+            app.handle_key(key(KeyCode::Backspace));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(
+            app.backend.calls.last().map(String::as_str),
+            Some("edit_task:")
+        );
+
+        app.handle_key(key(KeyCode::Char('e')));
+        app.handle_key(key(KeyCode::Char('x')));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.editing_task.is_none());
+        assert_eq!(app.backend.calls.len(), 2);
+    }
+
+    #[test]
+    fn modified_shortcut_keys_do_not_trigger_actions() {
+        let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(Phase::Working))), config());
+        app.refresh();
+        for (modifiers, character) in [
+            (KeyModifiers::CONTROL, 'r'),
+            (KeyModifiers::CONTROL, 'q'),
+            (KeyModifiers::CONTROL, ' '),
+            (KeyModifiers::ALT, 'e'),
+        ] {
+            let modified = KeyEvent::new(KeyCode::Char(character), modifiers);
+            app.handle_key(modified);
+            assert!(app.is_running());
+            assert!(app.editing_task.is_none());
+            assert!(app.backend.calls.is_empty());
+        }
+    }
+
+    #[test]
+    fn cancel_command_runs_and_reports_errors() {
+        let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(Phase::Working))), config());
+        app.refresh();
+        app.handle_key(key(KeyCode::Char('R')));
+        assert_eq!(app.backend.calls, vec!["cancel"]);
+        assert!(app.message.is_none());
+
+        let mut app = TuiApp::new(
+            FakeBackend::new(Ok(snapshot(Phase::Idle))).failing_action("não há sessão ativa"),
+            config(),
+        );
+        app.refresh();
+        app.handle_key(key(KeyCode::Char('r')));
+        assert_eq!(app.message.as_deref(), Some("não há sessão ativa"));
+    }
+
+    #[test]
+    fn sound_failures_ring_bell_only_for_new_failures() {
+        let mut app = TuiApp::new(FakeBackend::new(Ok(snapshot(Phase::Working))), config());
+        app.refresh();
+        assert_eq!(app.drain_bells(), 0);
+
+        let mut failed = snapshot(Phase::Working);
+        failed.sound_failures = 2;
+        app.backend.response = Ok(failed.clone());
+        app.refresh();
+        assert_eq!(app.drain_bells(), 2);
+        assert_eq!(app.drain_bells(), 0);
+
+        app.refresh();
+        assert_eq!(app.drain_bells(), 0);
+
+        failed.sound_failures = 3;
+        app.backend.response = Ok(failed);
+        app.refresh();
+        assert_eq!(app.drain_bells(), 1);
+    }
+
+    #[test]
+    fn first_snapshot_with_historical_failures_does_not_ring() {
+        let mut history = snapshot(Phase::Idle);
+        history.sound_failures = 5;
+        let mut app = TuiApp::new(FakeBackend::new(Ok(history)), config());
+        app.refresh();
+        assert_eq!(app.drain_bells(), 0);
     }
 
     #[test]

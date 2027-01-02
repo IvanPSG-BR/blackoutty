@@ -4,37 +4,37 @@
 
 - Marco atual: Marco 4 — TUI (branch `feature/marco-4` a partir de `main` com PR #11 mesclado)
 - Status: Marcos 0, 1, 2 e 3 concluídos; Marco 4 em andamento
-- Último slice revisado: 4.1 — TUI principal conectada à instância
-- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; regras de suspensão no ciclo com prazo de despertar, falha para contagem com erro, despertar automático/antecipado sem re-suspensão e `--no-suspend`; backend Linux de suspensão com alarme RTC, escolha `mem`/`freeze`, diagnóstico e testes em sysfs temporário; backend Windows com timer de despertar, privilégio de desligamento, diagnóstico e cross-check de compilação; integração da suspensão na instância com persistência antes de suspender, fallback para contagem com erro visível, status texto/JSON com erro e despertar antecipado e testes com fakes; TUI principal conectada à instância com atualização ao vivo, exibição de fase/timer/tarefa/ciclo/pausa concluída/despertar antecipado/erros de suspensão, terminal pequeno e desconexão sem encerrar sessão; 82 testes unitários e 12 de integração passam e gate Linux + cross Windows limpo.
+- Último slice revisado: 4.2 — controles da TUI
+- Concluído: configuração única validada com escrita atômica; relógio/ambiente abstratos e ciclo em memória com start/pause/resume/cancel, tarefa, pausa longa, progresso e estatísticas; persistência atômica de estatísticas e progresso com virada de data e reset só após pausa longa; instância única com endpoint local autenticado, attach/detach, `status` sem iniciar, `shutdown`, saída ociosa e restauração de estado; CLI de ciclo com start/tarefa/overrides/--no-suspend, pause/resume/cancel, erros de estado e config recarregada a cada sessão; status/stats/config com saída legível e JSON, token por stdin/prompt e ajustes valendo na próxima sessão; som curto WAV embutido com reprodução Linux/Windows, falha não bloqueante e gancho BEL; ciclo normal completo sem suspensão com 1/3 toques, `sound=false`, pausa concluída, persistência e testes com relógio/som falsos; regras de suspensão no ciclo com prazo de despertar, falha para contagem com erro, despertar automático/antecipado sem re-suspensão e `--no-suspend`; backend Linux de suspensão com alarme RTC, escolha `mem`/`freeze`, diagnóstico e testes em sysfs temporário; backend Windows com timer de despertar, privilégio de desligamento, diagnóstico e cross-check de compilação; integração da suspensão na instância com persistência antes de suspender, fallback para contagem com erro visível, status texto/JSON com erro e despertar antecipado e testes com fakes; TUI principal conectada à instância com atualização ao vivo, exibição de fase/timer/tarefa/ciclo/pausa concluída/despertar antecipado/erros de suspensão, terminal pequeno e desconexão sem encerrar sessão; controles da TUI com Space/E/R/Q/Ctrl+C, edição de tarefa nos estados permitidos, `EDIT_TASK` no IPC, contador de falhas de áudio com fallback BEL e testes; 91 testes unitários e 13 de integração passam e gate Linux + cross Windows limpo.
 
 ## Próximo slice
 
-### Slice 4.2 — Controles da TUI
+### Slice 4.3 — Tela de settings da TUI
 
-**Objetivo:** permitir controlar o ciclo pela TUI com `Space` (iniciar/pausar/retomar), edição de tarefa com `E`, cancelamento com `R` e fechamento com `Q`/`Ctrl+C` sem encerrar a sessão, além de emitir BEL quando o áudio falhar com a TUI conectada.
+**Objetivo:** abrir a tela de settings com `S`, editar as mesmas chaves da configuração com validação, token mascarado e gravação atômica cujo efeito fica para a próxima sessão.
 
 **Critério de aceite:**
-- [ ] `Space` inicia em ocioso/pausa concluída, pausa trabalhando, retoma pausado e não age durante pausa.
-- [ ] `E` abre edição de tarefa apenas nos estados permitidos, com Enter salvando, Esc cancelando e teclas digitadas (inclusive `q`/`Space`) não disparando atalhos globais.
-- [ ] `R` cancela a sessão; `Q`/`Ctrl+C` fecham apenas a TUI, sem cancelar nem encerrar a instância.
-- [ ] Falha de áudio na instância é refletida no estado e a TUI emite BEL como fallback somente para novas falhas enquanto conectada.
-- [ ] Erros de comandos/validação da instância aparecem na tela.
-- [ ] Testes cobrem comandos, edição, cancelamento, saída e fallback BEL.
+- [ ] `S` na TUI principal abre settings; `Esc`/`S` voltam à tela principal e `Q`/`Ctrl+C` fecham a TUI.
+- [ ] Lista mostra `work`, `break`, `long_break`, `long_break_every`, `sound` e `sp_token`, com seleção e edição por teclado.
+- [ ] Valores inválidos são rejeitados com mensagem, sem alterar configuração em memória nem arquivo; valores válidos são gravados no arquivo de configuração.
+- [ ] Token existente aparece mascarado, token em digitação também é mascarado e nunca aparece em tela nem em mensagens.
+- [ ] Alterações não são aplicadas à sessão em andamento; próxima sessão lê o novo valor.
+- [ ] Testes cobrem abertura/fechamento, edição, navegação, validação, máscara de token e gravação.
 
 **Verificação:**
 - [ ] Testes: `cargo test --all-targets`
 - [ ] Gate: `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, clippy cross `x86_64-pc-windows-gnu`
-- [ ] Checagem comportamental: `InstanceClient` edita tarefa em estado permitido e rejeita em estado bloqueado; backend fake registra comandos e BEL.
+- [ ] Checagem comportamental: renderização com token secreto não contém o segredo; arquivo salvo recarrega com os valores novos.
 
-**Dependências:** Slice 4.1
+**Dependências:** Slice 4.2
 
-**Escopo provável:** módulo de TUI, protocolo/cliente da instância e contador de falhas de som no estado.
+**Escopo provável:** módulo de TUI e testes com arquivo de configuração temporário.
 
 **Tamanho estimado:** Médio
 
 ## Roadmap aprovado
 
-Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes.
+Status: Marcos 0, 1, 2 e 3 concluídos; Marco 4 em andamento; demais marcos pendentes.
 
 ### Marco 0 — Baseline e fundação
 - [x] 0.1 Baseline Rust compilável
@@ -60,7 +60,7 @@ Status: Marcos 0, 1, 2 e 3 concluídos; demais marcos pendentes.
 
 ### Marco 4 — TUI
 - [x] 4.1 TUI principal conectada à instância: fase, timer, tarefa, pontos do ciclo, pausa concluída/despertar antecipado, erros e atualização ao vivo
-- [ ] 4.2 Controles da TUI: `Space`, edição de tarefa com `E`, cancelamento com `R`, fechamento com `Q`/`Ctrl+C` sem encerrar sessão e fallback BEL quando o áudio falhar
+- [x] 4.2 Controles da TUI: `Space`, edição de tarefa com `E`, cancelamento com `R`, fechamento com `Q`/`Ctrl+C` sem encerrar sessão e fallback BEL quando o áudio falhar
 - [ ] 4.3 Tela de settings: mesmas chaves da configuração, validação, token mascarado e efeito na próxima sessão
 
 ### Marco 5 — Super Productivity
