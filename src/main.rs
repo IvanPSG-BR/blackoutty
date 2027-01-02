@@ -8,14 +8,7 @@ use blackoutty::instance::{
 use blackoutty::ipc::default_instance_path;
 use blackoutty::json;
 use blackoutty::state::{PersistedState, default_state_path};
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use futures::{FutureExt, StreamExt};
-use ratatui::{
-    DefaultTerminal, Frame,
-    style::Stylize,
-    text::Line,
-    widgets::{Block, Paragraph},
-};
+use blackoutty::tui::run_tui;
 
 #[tokio::main]
 async fn main() -> color_eyre::Result<()> {
@@ -374,70 +367,4 @@ fn strip_newline(mut line: String) -> String {
         }
     }
     line
-}
-
-async fn run_tui() -> color_eyre::Result<()> {
-    let terminal = ratatui::init();
-    let result = App::new().run(terminal).await;
-    ratatui::restore();
-    result
-}
-
-#[derive(Debug, Default)]
-pub struct App {
-    running: bool,
-    event_stream: EventStream,
-}
-
-impl App {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub async fn run(mut self, mut terminal: DefaultTerminal) -> color_eyre::Result<()> {
-        self.running = true;
-        while self.running {
-            terminal.draw(|frame| self.draw(frame))?;
-            self.handle_crossterm_events().await?;
-        }
-        Ok(())
-    }
-
-    fn draw(&mut self, frame: &mut Frame) {
-        let title = Line::from("Ratatui Simple Template")
-            .bold()
-            .blue()
-            .centered();
-        let text = "Hello, Ratatui!\n\n\
-            Created using https://github.com/ratatui/templates\n\
-            Press `Esc`, `Ctrl-C` or `q` to stop running.";
-        frame.render_widget(
-            Paragraph::new(text)
-                .block(Block::bordered().title(title))
-                .centered(),
-            frame.area(),
-        );
-    }
-
-    async fn handle_crossterm_events(&mut self) -> color_eyre::Result<()> {
-        let event = self.event_stream.next().fuse().await;
-        if let Some(Ok(Event::Key(key))) = event
-            && key.kind == KeyEventKind::Press
-        {
-            self.on_key_event(key);
-        }
-        Ok(())
-    }
-
-    fn on_key_event(&mut self, key: KeyEvent) {
-        match (key.modifiers, key.code) {
-            (_, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('Q'))
-            | (KeyModifiers::CONTROL, KeyCode::Char('c') | KeyCode::Char('C')) => self.quit(),
-            _ => {}
-        }
-    }
-
-    fn quit(&mut self) {
-        self.running = false;
-    }
 }

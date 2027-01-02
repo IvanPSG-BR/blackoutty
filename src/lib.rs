@@ -9,3 +9,4 @@ pub mod state;
 pub mod stats;
 pub mod storage;
 pub mod suspend;
+pub mod tui;
